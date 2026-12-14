@@ -79,6 +79,5 @@ full source SHA. Rollout lives in
 
 - [../README.md](../README.md) - human-facing intro.
 - [../AGENTS.md](../AGENTS.md) - agent operating context.
-- [../.ward/ward.yaml](../.ward/ward.yaml) - allowlisted commands + catalog block.
 
 Cross-reference convention from [features-release-tooling.md](features-release-tooling.md).
