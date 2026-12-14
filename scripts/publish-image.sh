@@ -39,6 +39,7 @@ echo "==> smoke-testing ${image}"
 docker run --rm --entrypoint python "${image}" -c "import node_stats_mcp.server"
 
 echo "==> publishing ${image}"
+"${IMAGE_SCAN:?the publish lane needs the image secret scan}" local "${image}"
 docker push "${image}"
 
 docker manifest inspect "${image}" >/dev/null
