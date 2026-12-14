@@ -26,3 +26,16 @@ Every setting is an environment variable. Scan budgets are in
 - `NODE_STATS_NOTREADY_RENOTIFY_SECONDS` (default 3600, bounded 300 to 86400) - the gap between repeat events for one resource.
 - `NODE_STATS_K3S_VOLUME_ROOTS` (default `/var/lib/rancher/k3s/storage`) - colon-separated fixed roots that may contain local PV paths.
 - `NODE_STATS_MAX_K3S_VOLUME_PATHS` (default 1000) - cap on local PV and unattributed child paths considered by one volume-usage request.
+
+## Why the server reads what it reads
+
+True node stats, not the pod's cgroup view, depend on the deployment giving the pod the
+host's namespaces: `hostPID` for processes and `hostNetwork` for net counters. CPU and memory
+come from the non-namespaced `/proc/stat` and `/proc/meminfo`. Disk reads resolve under
+`ROOTFS`, the host root mounted read-only at `/host`. The k3s inventory tools read the
+Kubernetes API through the host-mounted k3s admin kubeconfig when there is one, with a
+service-account fallback. The deploy bundle is in `coilyco/deploy`, `services/node-stats-mcp`.
+
+`stat_path` and `read_text_head` resolve the real path and refuse anything outside
+`NODE_STATS_READABLE_ROOTS`, which is empty by default, so file reads are denied. An
+allowlist of roots, not a free path, means the tool cannot be walked into `/host/root/.ssh`.
