@@ -4,9 +4,8 @@ A stand-in host page embeds each View in a sandboxed iframe, answers `ui/initial
 sends `ui/notifications/tool-result`, the way an MCP Apps host does. The View HTML comes
 from a real `resources/read`, so the page under test is what a host would receive.
 
-Deselected by default (the `browser` marker). `just check-views` runs it and CI calls
-that verb. A missing browser fails the run: a skip here would be a silent pass.
-See docs/mcp-apps-views.md.
+Deselected by default (the `browser` marker). `just check-views` runs it in CI, and a
+missing browser fails the run, since a skip would pass silently. docs/mcp-apps-views.md
 """
 
 from __future__ import annotations
