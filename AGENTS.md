@@ -16,7 +16,7 @@ No frontend, no database, no in-game mods. `src/node_stats_mcp/` holds the serve
 
 ## Repo boundaries
 
-The deploy surface lives in [coilyco-bridge/deploy](https://forgejo.coilysiren.me/coilyco-bridge/deploy) `services/node-stats-mcp`, not here (source -> deploy layer invariant). This repo builds and publishes the image; the deploy repo rolls it.
+The deploy surface lives in [coilyco/deploy](https://github.com/coilyco/deploy) `services/node-stats-mcp`, not here (source -> deploy layer invariant). This repo builds and publishes the image; the deploy repo rolls it.
 
 ## Commands
 

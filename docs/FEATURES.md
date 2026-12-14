@@ -73,7 +73,7 @@ Read-only by construction, an allowlisted read surface, and bounded traversal:
 
 Every push to canonical `main` publishes and verifies the private image at a
 full source SHA. Rollout lives in
-[deploy](https://forgejo.coilysiren.me/coilyco-bridge/deploy).
+[deploy](https://github.com/coilyco/deploy).
 
 ## See also
 
