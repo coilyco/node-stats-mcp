@@ -102,7 +102,6 @@ large-upload publisher paths.
 - [docs/exporter-health.md](docs/exporter-health.md) - the `/healthz` endpoint a Gatus probe reads.
 - [docs/signoz-export.md](docs/signoz-export.md) - bounded OTLP metrics and structured logs.
 - [docs/host-storage.md](docs/host-storage.md) - mount-aware host usage, log, and deleted-file attribution.
-- [.ward/ward.yaml](.ward/ward.yaml) - allowlisted commands + catalog block.
 - [coilyco-bridge/deploy `services/node-stats-mcp`](https://forgejo.coilysiren.me/coilyco-bridge/deploy) - the k3s deploy surface.
 
 Cross-reference convention from [features-release-tooling.md](docs/features-release-tooling.md).
