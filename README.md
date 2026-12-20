@@ -31,7 +31,7 @@ The API read path prefers the host-mounted k3s admin kubeconfig at `/host/etc/ra
 
 ## Safety
 
-Read-only by construction: every tool is a read, none mutate the host. File introspection (`stat_path`, `read_text_head`) is **prefix-allowlisted** via `NODE_STATS_READABLE_ROOTS` (empty by default = file reads denied) and size-capped, so a tool can never be walked into `/host/root/.ssh`. Disk pressure scans (`get_pressure_path_usage`) use fixed configured roots and server-discovered immediate children. Kubernetes volume scans resolve API-reported PV paths beneath `NODE_STATS_K3S_VOLUME_ROOTS` and reject every path outside those roots. Freshness markers and custom-resource types are also selected by server configuration. Callers cannot turn these tools into a filesystem or Kubernetes API browser. Reach is gated at the network layer (the tailnet / node), not by the tool.
+Read-only by construction: every tool is a read, none mutate the host. File introspection (`stat_path`, `read_text_head`, `read_text_tail`) is **prefix-allowlisted** via `NODE_STATS_READABLE_ROOTS` (empty by default = file reads denied) and size-capped, so a tool can never be walked into `/host/root/.ssh`. Disk pressure scans (`get_pressure_path_usage`) use fixed configured roots and server-discovered immediate children. Kubernetes volume scans resolve API-reported PV paths beneath `NODE_STATS_K3S_VOLUME_ROOTS` and reject every path outside those roots. Freshness markers and custom-resource types are also selected by server configuration. Callers cannot turn these tools into a filesystem or Kubernetes API browser. Reach is gated at the network layer (the tailnet / node), not by the tool.
 
 ## Disk pressure
 

@@ -174,6 +174,35 @@ def test_read_is_capped(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     assert got["truncated"] is True
 
 
+def test_tail_reads_the_recent_end(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    (tmp_path / "app.log").write_text("old\n" * 1000 + "newest\n")
+    (tmp_path / "short.log").write_text("all of it")
+    server = _load(monkeypatch, str(tmp_path), "/")
+
+    got = server.read_text_tail("app.log", max_bytes=11)
+    assert got["text"] == "old\nnewest\n"
+    assert got["bytes_returned"] == 11
+    assert got["truncated"] is True
+    assert server.read_text_head("app.log", max_bytes=4)["text"] == "old\n"
+
+    short = server.read_text_tail("short.log", max_bytes=100)
+    assert short["text"] == "all of it"
+    assert short["truncated"] is False
+
+
+def test_tail_refuses_what_head_refuses(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    (tmp_path / "ok").mkdir()
+    (tmp_path / "secret.txt").write_text("nope")
+    os.mkfifo(tmp_path / "ok" / "pipe")
+    server = _load(monkeypatch, str(tmp_path), "/ok")
+
+    for reader in (server.read_text_head, server.read_text_tail):
+        with pytest.raises(ValueError, match="outside"):
+            reader("secret.txt")
+        with pytest.raises(ValueError, match="not a regular file"):
+            reader("ok/pipe")
+
+
 def test_filesystem_pressure_shape(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     server = _load(monkeypatch, str(tmp_path), "")
     got = server.get_filesystem_pressure()["root"]
