@@ -31,6 +31,12 @@ each listening socket. It reads ufw's own files through the existing read-only
 host mount, so it needs no new host privilege, and it says plainly that it does
 not confirm the kernel chains.
 
+## Windows host
+
+A second entry point serves [a Windows host](windows.md): CPU, memory, disk, network, processes,
+system snapshot, and NVIDIA GPU readings where `nvidia-smi` exists. Tools with no Windows
+meaning are absent rather than returning zero.
+
 ## MCP Apps views
 
 Ten tools declare `ui://` views that a host speaking MCP Apps renders: disk, memory, system snapshot, CPU, filesystem pressure, network, conntrack, and the k3s pods, workloads, and node health. The network and conntrack views can resample counters through the host to show movement. Every other host keeps the unchanged text result. See [MCP Apps views](mcp-apps-views.md) and [the node and k3s views](mcp-apps-views-node.md).

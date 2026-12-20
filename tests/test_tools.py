@@ -2756,3 +2756,22 @@ def test_denied_socket_states_and_an_unread_conntrack_table_are_not_zero(
 
     assert server.get_socket_states()["total"] is None
     assert server.get_conntrack()["cpus"] is None
+
+
+def test_process_cpu_is_measured_between_two_readings(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _load(monkeypatch, "/", "")
+
+    class Proc:
+        def __init__(self, pid: int, busy: float) -> None:
+            self.info = {"pid": pid, "name": str(pid), "username": "u", "memory_percent": 1.0}
+            self.readings = [0.0, busy]
+
+        def cpu_percent(self, _interval: None) -> float:
+            return self.readings.pop(0)
+
+    monkeypatch.setattr(server.psutil, "process_iter", lambda _attrs: [Proc(1, 5.0), Proc(2, 90.0)])
+
+    got = server.get_top_processes(limit=1)
+
+    assert (got["processes"][0]["pid"], got["processes"][0]["cpu_percent"]) == (2, 90.0)
+    assert got["cpu_sample_seconds"] == 0.3
