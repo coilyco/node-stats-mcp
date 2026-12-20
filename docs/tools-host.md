@@ -21,3 +21,4 @@ Every tool is read-only. The k3s tools are in [k3s tools](tools-k3s.md).
 - **get_system_snapshot** - one-shot overview: cpu, memory, load, boot time, uptime, logged-in users. Declares a view, see [MCP Apps views](mcp-apps-views-node.md).
 - **stat_path** - size/mode/mtime/type for a path under the readable-root allowlist.
 - **read_text_head** - up to `max_bytes` (capped) of a text file under the allowlist.
+- **read_text_tail** - the last `max_bytes` (same cap and allowlist), for the recent end of a log.

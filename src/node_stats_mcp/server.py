@@ -41,7 +41,7 @@ ROOTFS = os.environ.get("ROOTFS", "/")
 # inside ROOTFS. Empty denies every file read. See docs/security.md.
 _READABLE_ROOTS = [r for r in os.environ.get("NODE_STATS_READABLE_ROOTS", "").split(":") if r]
 
-# Hard cap on read_text_head so a tool call can never stream a huge file.
+# Hard cap on the file readers so a tool call can never stream a huge file.
 _MAX_READ_BYTES = int(os.environ.get("NODE_STATS_MAX_READ_BYTES", "65536"))
 _K8S_TIMEOUT_SECONDS = float(os.environ.get("NODE_STATS_K8S_TIMEOUT_SECONDS", "3"))
 _KUBECONFIG_PATH = os.environ.get("NODE_STATS_KUBECONFIG", "/etc/rancher/k3s/k3s.yaml")
@@ -3804,17 +3804,37 @@ def stat_path(path: str) -> dict[str, Any]:
     }
 
 
-def read_text_head(path: str, max_bytes: int = _MAX_READ_BYTES) -> dict[str, Any]:
-    """Read up to max_bytes of a text file under the readable-root allowlist (capped)."""
+def _read_window(path: str, max_bytes: int, *, from_end: bool) -> dict[str, Any]:
+    """One capped window of an allowlisted file, without loading the rest of it."""
     target = _resolve_readable(path)
     cap = max(1, min(max_bytes, _MAX_READ_BYTES))
-    data = target.read_bytes()[:cap]
+    # A FIFO or device would block the open or never reach an end.
+    if target.exists() and not target.is_file():
+        raise ValueError(f"path {path!r} is not a regular file")
+    with target.open("rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        if from_end:
+            handle.seek(max(0, size - cap))
+        data = handle.read(cap)
     return {
         "path": path,
         "bytes_returned": len(data),
-        "truncated": target.stat().st_size > len(data),
+        "truncated": size > len(data),
         "text": data.decode("utf-8", errors="replace"),
     }
+
+
+def read_text_head(path: str, max_bytes: int = _MAX_READ_BYTES) -> dict[str, Any]:
+    """Read up to max_bytes of a text file under the readable-root allowlist (capped)."""
+    return _read_window(path, max_bytes, from_end=False)
+
+
+def read_text_tail(path: str, max_bytes: int = _MAX_READ_BYTES) -> dict[str, Any]:
+    """Read the last max_bytes of a text file under the readable-root allowlist (capped).
+
+    Use this for logs, where the newest lines are at the end. The first line may be partial.
+    """
+    return _read_window(path, max_bytes, from_end=True)
 
 
 # Register without rebinding the name, so the plain callables stay directly
@@ -3853,6 +3873,7 @@ for _tool in (
     get_k3s_logs,
     stat_path,
     read_text_head,
+    read_text_tail,
 ):
     mcp.tool(meta=views.tool_meta(_tool.__name__))(_tool)
 

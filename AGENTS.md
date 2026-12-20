@@ -29,7 +29,7 @@ Route every command through just, never bare `uv` / `pytest`. Verbs are declared
 ## Safety
 
 - **Every tool is read-only.** Never add a tool that writes, restarts, or mutates the host. Mutation belongs to operator surfaces, not this MCP.
-- **File reads stay prefix-allowlisted.** `stat_path` / `read_text_head` resolve the real path and refuse anything outside `NODE_STATS_READABLE_ROOTS`. Keep that check on any new file-touching tool - never accept a raw path and open it.
+- **File reads stay prefix-allowlisted.** `stat_path` / `read_text_head` / `read_text_tail` resolve the real path and refuse anything outside `NODE_STATS_READABLE_ROOTS`. Keep that check on any new file-touching tool - never accept a raw path and open it.
 - **Node view depends on the deployment.** Process and network tools reflect the node only when the pod runs hostPID + hostNetwork; say so in the tool docstring rather than assuming it.
 
 ## Cross-repo contracts

@@ -36,6 +36,6 @@ come from the non-namespaced `/proc/stat` and `/proc/meminfo`. Disk reads resolv
 Kubernetes API through the host-mounted k3s admin kubeconfig when there is one, with a
 service-account fallback. The deploy bundle is in `coilyco/deploy`, `services/node-stats-mcp`.
 
-`stat_path` and `read_text_head` resolve the real path and refuse anything outside
+`stat_path` and both `read_text_*` tools resolve the real path and refuse anything outside
 `NODE_STATS_READABLE_ROOTS`, which is empty by default, so file reads are denied. An
 allowlist of roots, not a free path, means the tool cannot be walked into `/host/root/.ssh`.
