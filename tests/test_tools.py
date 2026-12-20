@@ -2642,3 +2642,51 @@ def test_container_memory_says_how_many_it_left_out(monkeypatch: pytest.MonkeyPa
 
     assert (got["container_count"], got["returned_container_count"]) == (3, 2)
     assert len(got["containers"]) == 2
+
+
+def test_only_one_usage_walk_runs_at_a_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    server = _load(monkeypatch, str(tmp_path), "")
+    storage = server.storage
+    running: list[str] = []
+    overlaps: list[int] = []
+    finished = threading.Semaphore(0)
+
+    def walk(_rootfs: str, profile: Any) -> dict[str, Any]:
+        running.append(profile.name)
+        overlaps.append(len(running))
+        time.sleep(0.05)
+        running.remove(profile.name)
+        finished.release()
+        return {"status": "complete", "captured_at": storage._iso_now()}
+
+    monkeypatch.setattr(storage, "scan_usage_profile", walk)
+    profiles = [storage.UsageProfile(name=name, path="/") for name in ("root", "k3s")]
+    snapshots = storage.HostUsageSnapshots(tmp_path, profiles)
+
+    for name in ("root", "k3s"):
+        snapshots.request(name, limit=5, refresh=False)
+
+    assert finished.acquire(timeout=5) and finished.acquire(timeout=5)
+    assert overlaps == [1, 1]
+
+
+def test_a_snapshot_reports_a_few_excluded_mounts_and_counts_them_all(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    server = _load(monkeypatch, str(tmp_path), "")
+    storage = server.storage
+    profile = storage.UsageProfile(name="root", path="/")
+    snapshots = storage.HostUsageSnapshots(tmp_path, [profile])
+    snapshots._snapshots["root"] = {
+        "status": "complete",
+        "captured_at": storage._iso_now(),
+        "excluded_mounts": [{"mountpoint": str(n)} for n in range(588)],
+        "excluded_mount_count": 588,
+    }
+
+    got = snapshots.request("root", limit=5, refresh=False)["snapshot"]
+
+    assert len(got["excluded_mounts"]) == 20
+    assert got["excluded_mount_count"] == 588

@@ -4,8 +4,10 @@ What `get_host_usage_breakdown` promises, and when a total is a lower bound
 rather than complete.
 
 `get_host_usage_breakdown(profile, limit, refresh)` returns cache state
-immediately. One daemon worker refreshes a missing, stale, or explicitly
-refreshed snapshot.
+immediately. A background thread refreshes a missing, stale, or explicitly
+refreshed snapshot. One walk runs at a time across profiles, and a queued one
+reads as an active refresh. Two walks together overran the container's memory
+limit. A snapshot lists 20 excluded mounts and counts them all.
 
 Each snapshot reports:
 
