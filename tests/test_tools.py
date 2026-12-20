@@ -282,6 +282,52 @@ def test_pressure_path_usage_shares_budget_across_roots_and_children(
     assert all(child["truncated"] is True for child in children)
 
 
+def test_pressure_path_usage_rescans_capped_child_with_unused_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    large = tmp_path / "hot" / "large"
+    large.mkdir(parents=True)
+    for name in ("a", "b", "c"):
+        (tmp_path / "hot" / name).mkdir()
+    for idx in range(20):
+        (large / f"{idx}.txt").write_text("x")
+    server = _load(
+        monkeypatch,
+        str(tmp_path),
+        "",
+        pressure_paths="/hot",
+        max_du_entries="100",
+        max_du_total_entries="60",
+    )
+
+    got = asyncio.run(server.get_pressure_path_usage(limit=10, max_entries_per_path=100))
+    children = {child["path"]: child for child in got["paths"][0]["children"]}
+
+    # An even split of 60 would stop the 21-entry child at 15.
+    assert children["/hot/large"]["entries_scanned"] == 21
+    assert children["/hot/large"]["truncated"] is False
+    assert children["/hot/large"]["size_is_lower_bound"] is False
+    assert got["totals_are_lower_bounds"] is False
+    assert got["total_entries_scanned"] <= got["max_total_entries"]
+
+
+def test_pressure_path_usage_rescan_respects_the_callers_child_cap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    large = tmp_path / "hot" / "large"
+    large.mkdir(parents=True)
+    for idx in range(20):
+        (large / f"{idx}.txt").write_text("x")
+    server = _load(monkeypatch, str(tmp_path), "", pressure_paths="/hot")
+
+    got = asyncio.run(server.get_pressure_path_usage(limit=1, max_entries_per_path=5))
+    child = got["paths"][0]["children"][0]
+
+    assert child["entries_scanned"] == 5
+    assert child["truncation_reason"] == "per_path_entry_cap"
+    assert got["total_entries_scanned"] == 5
+
+
 def test_pressure_path_usage_bounds_discovery_per_root(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

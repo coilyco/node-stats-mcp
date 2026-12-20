@@ -2722,6 +2722,25 @@ def _scan_pressure_children(
         scan = _du_path(path, entry_budget, root_device, budget)
         scans[str(path)] = scan
         total_entries_scanned += budget.entries_scanned
+    # A child stopped by its share gets what the others left unused (COI-5512).
+    child_cap = min(max_entries_per_child, _MAX_DU_ENTRIES)
+    capped = [
+        child
+        for child in selected_children
+        if scans[str(child[0])]["truncation_reason"] == "per_path_entry_cap"
+    ]
+    for index, (path, root_device) in enumerate(capped):
+        waiting = len(capped) - index
+        rescan_budget = min(child_cap, (total_budget - total_entries_scanned) // waiting)
+        seconds = (deadline - time.monotonic()) / waiting
+        if rescan_budget <= entry_budget or seconds <= 0:
+            continue
+        budget = _ScanBudget(max_entries=rescan_budget, deadline=time.monotonic() + seconds)
+        scan = _du_path(path, rescan_budget, root_device, budget)
+        total_entries_scanned += budget.entries_scanned
+        # A rescan cut short by the clock must not shrink the floor already measured.
+        if scan["size_bytes"] >= scans[str(path)]["size_bytes"]:
+            scans[str(path)] = scan
     for path, _ in unscanned_children:
         scan = _scan_result(path, exists=True)
         scan["truncated"] = True
@@ -3271,7 +3290,8 @@ async def get_pressure_path_usage(
     Traversal runs in a worker thread, leaving the MCP event loop available for
     fast tools such as get_filesystem_pressure. Every configured root gets a
     bounded discovery slice, then every immediate child gets a fair entry and
-    time slice. Per-child results carry truncation, timeout, filesystem-skip,
+    time slice, and a child its share stopped is rescanned with what the others
+    left unused. Per-child results carry truncation, timeout, filesystem-skip,
     permission, and scan-error metadata. Nested configured roots are coalesced.
     The caller can tune only the child entry cap and per-root result count,
     never a raw path.
