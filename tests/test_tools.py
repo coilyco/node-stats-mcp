@@ -369,6 +369,90 @@ def test_pressure_path_usage_reports_timeout(
     assert child["truncation_reason"] == "timeout"
 
 
+def test_pressure_path_usage_says_a_complete_scan_is_a_total(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "hot" / "a").mkdir(parents=True)
+    (tmp_path / "hot" / "a" / "f.txt").write_text("x")
+    server = _load(monkeypatch, str(tmp_path), "", pressure_paths="/hot")
+
+    got = asyncio.run(server.get_pressure_path_usage(limit=10, max_entries_per_path=1000))
+
+    assert got["totals_are_lower_bounds"] is False
+    assert got["lower_bound_paths"] == []
+    assert got["paths"][0]["size_is_lower_bound"] is False
+    assert got["paths"][0]["children"][0]["size_is_lower_bound"] is False
+
+
+def test_pressure_path_usage_marks_a_truncated_scan_as_a_floor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    large = tmp_path / "hot" / "large"
+    large.mkdir(parents=True)
+    for idx in range(10):
+        (large / f"{idx}.txt").write_text("x")
+    (tmp_path / "cold" / "small").mkdir(parents=True)
+    server = _load(
+        monkeypatch,
+        str(tmp_path),
+        "",
+        pressure_paths="/hot:/cold",
+        max_du_entries="3",
+    )
+
+    got = asyncio.run(server.get_pressure_path_usage(limit=10, max_entries_per_path=1000))
+    by_path = {entry["path"]: entry for entry in got["paths"]}
+
+    assert by_path["/hot"]["children"][0]["size_is_lower_bound"] is True
+    assert by_path["/hot"]["size_is_lower_bound"] is True
+    assert by_path["/cold"]["size_is_lower_bound"] is False
+    assert got["totals_are_lower_bounds"] is True
+    assert got["lower_bound_paths"] == ["/hot"]
+
+
+def test_pressure_path_usage_marks_unscanned_children_as_floors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for child in ("a", "b"):
+        (tmp_path / "hot" / child).mkdir(parents=True)
+    server = _load(
+        monkeypatch,
+        str(tmp_path),
+        "",
+        pressure_paths="/hot",
+        max_du_total_entries="1",
+    )
+
+    got = asyncio.run(server.get_pressure_path_usage(limit=10, max_entries_per_path=100))
+
+    reasons = {child["truncation_reason"]: child for child in got["paths"][0]["children"]}
+    assert reasons["global_entry_budget"]["size_is_lower_bound"] is True
+    assert got["totals_are_lower_bounds"] is True
+
+
+def test_pressure_path_usage_marks_permission_errors_as_floors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    locked = tmp_path / "hot" / "locked"
+    locked.mkdir(parents=True)
+    (locked / "f.txt").write_text("x")
+    server = _load(monkeypatch, str(tmp_path), "", pressure_paths="/hot")
+    original_scandir = server.os.scandir
+
+    def deny(path):
+        if Path(path).name == "locked":
+            raise PermissionError(13, "denied")
+        return original_scandir(path)
+
+    monkeypatch.setattr(server.os, "scandir", deny)
+
+    got = asyncio.run(server.get_pressure_path_usage(limit=10, max_entries_per_path=100))
+
+    assert got["paths"][0]["children"][0]["permission_errors"] == 1
+    assert got["paths"][0]["children"][0]["size_is_lower_bound"] is True
+    assert got["totals_are_lower_bounds"] is True
+
+
 def test_pressure_path_usage_coalesces_nested_paths(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
