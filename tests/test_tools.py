@@ -2598,3 +2598,47 @@ def test_k3s_configured_conditions_narrow_to_one_object(
 
     assert got["sources"][0]["item_count"] == 1
     assert got["sources"][0]["items"][0]["name"] == "forgejo-secrets"
+
+
+def test_coverage_reaches_a_caller_before_the_bulk_it_qualifies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _load(monkeypatch, "/", "")
+    result = {
+        "rows": [{"nested": {"a": 1}, "name": "x"}],
+        "text": "y" * 500,
+        "detail": {"items": [1], "truncated": True},
+        "errors": ["unreadable"],
+        "row_count": 1,
+    }
+
+    ordered = server._coverage_first(result)
+
+    assert list(ordered) == ["row_count", "errors", "detail", "rows", "text"]
+    assert list(ordered["detail"]) == ["truncated", "items"]
+    assert list(ordered["rows"][0]) == ["name", "nested"]
+    assert ordered == result
+
+
+def test_every_registered_tool_orders_its_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _load(monkeypatch, "/", "")
+
+    def sample() -> dict[str, Any]:
+        return {"items": [], "item_count": 0}
+
+    assert list(server._logged(sample)()) == ["item_count", "items"]
+
+
+def test_container_memory_says_how_many_it_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _load(monkeypatch, "/", "")
+    containers = [{"container": str(n), "memory_bytes": n} for n in range(3)]
+    monkeypatch.setattr(
+        server,
+        "_k8s_container_memory",
+        lambda: {"source": "metrics-server", "containers": list(containers), "errors": []},
+    )
+
+    got = server.get_k3s_container_memory(limit=2)
+
+    assert (got["container_count"], got["returned_container_count"]) == (3, 2)
+    assert len(got["containers"]) == 2

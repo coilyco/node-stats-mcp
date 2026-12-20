@@ -4,7 +4,7 @@ Read-only views of the local k3s cluster. Host and node tools are in
 [host tools](tools-host.md).
 
 - **get_k3s_pods** - namespace/pod/container inventory, narrowed at the API by namespace, name, or name prefix. Each container carries `state_detail` and `last_state`, which name OOMKilled and its exit code, ImagePullBackOff and the image, and the termination behind a crashloop. Init containers are listed separately so an `Init:CrashLoopBackOff` stays a distinct diagnosis. Not-Running pods sort first. Declares a view, see [MCP Apps views](mcp-apps-views-node.md).
-- **get_k3s_container_memory** - approximate per-container memory from metrics-server or host cgroups.
+- **get_k3s_container_memory** - approximate per-container memory from metrics-server or host cgroups, largest first, 50 unless `limit` says otherwise.
 - **get_k3s_process_attribution** - top host processes annotated with namespace/pod/container when cgroup metadata resolves.
 - **get_k3s_resource_usage** - worker-thread kubelet Summary API view of node, runtime filesystem, system-container, pod, container, volume, network, and ephemeral-storage usage.
 - **get_k3s_node_health** - worker-thread node conditions, taints, capacity, allocatable resources, and recent relevant or warning events. Declares a view, see [MCP Apps views](mcp-apps-views-node.md).

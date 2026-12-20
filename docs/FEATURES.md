@@ -57,6 +57,12 @@ With `NODE_STATS_HEALTH_PORT` set, the exporter serves `GET /healthz` with the
 age of its last filesystem collection, for a Gatus probe. See
 [exporter health](exporter-health.md).
 
+## Coverage before data
+
+Every tool result puts counts, flags, and errors ahead of its lists and long
+text, so a consumer that keeps only the head still learns how much it saw.
+Capped lists report how many there were and how many came back.
+
 ## Crash reporting and traces
 
 With `SENTRY_DSN` set, both processes send every crash to Sentry, tagged by
