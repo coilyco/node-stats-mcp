@@ -2132,7 +2132,7 @@ def test_conntrack_says_counters_are_unread_when_the_table_parses_to_nothing(
 
     got = server.get_conntrack()
 
-    assert got["cpus"] == 0
+    assert got["cpus"] is None
     assert got["notes"] and "UNREAD rather than zero" in got["notes"][0]
 
 
@@ -2724,3 +2724,35 @@ def test_initialize_serves_the_configured_instructions(
     options = server.mcp._mcp_server.create_initialization_options()
 
     assert options.instructions == served
+
+
+def test_a_count_that_could_not_be_read_is_null_and_a_measured_zero_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _load(monkeypatch, "/", "")
+
+    failed = server._coverage_first(
+        {"pods": [], "pod_count": 0, "returned_pod_count": 0, "errors": ["API unavailable"]}
+    )
+    empty = server._coverage_first({"pods": [], "pod_count": 0, "errors": []})
+    partial = server._coverage_first(
+        {"jobs": [], "job_count": 0, "cronjobs": [{}], "cronjob_count": 1, "errors": ["jobs"]}
+    )
+
+    assert (failed["pod_count"], failed["returned_pod_count"]) == (None, None)
+    assert empty["pod_count"] == 0
+    assert (partial["job_count"], partial["cronjob_count"]) == (None, 1)
+
+
+def test_denied_socket_states_and_an_unread_conntrack_table_are_not_zero(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    server = _load(monkeypatch, str(tmp_path), "")
+
+    def denied(**_: Any) -> Any:
+        raise PermissionError
+
+    monkeypatch.setattr(server.psutil, "net_connections", denied)
+
+    assert server.get_socket_states()["total"] is None
+    assert server.get_conntrack()["cpus"] is None
