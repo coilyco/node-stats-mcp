@@ -66,7 +66,7 @@ workflow, snapshot contract, and configuration.
 
 The same image includes `node-stats-exporter`, a dependency-free OTLP/HTTP JSON exporter intended to run as a sidecar beside the MCP server. It collects the fast contention, kubelet, health, scheduled-work, freshness, configured-condition, and root-filesystem sources every minute by default. The slower local-volume scan runs every 15 minutes by default.
 
-Metrics use stable node, namespace, configured-resource, device, CronJob, freshness-check, and PVC attributes. Pod, container, process, event-object, and generated PV names stay out of metric attributes. One bounded structured log per source retains the detailed snapshot, including pod and event detail. Oversized logs become valid truncation envelopes rather than invalid partial JSON.
+Metrics use stable node, namespace, configured-resource, device, CronJob, freshness-check, and PVC attributes. Container, process, event-object, and generated PV names stay out of metric attributes, and a pod is named only while it is not ready. One bounded structured log per source retains the detailed snapshot, including pod and event detail. Oversized logs become valid truncation envelopes rather than invalid partial JSON.
 
 The two processes fail independently. Collector errors do not stop collection, and exporter errors cannot take down the MCP server. See [docs/signoz-export.md](docs/signoz-export.md) for the data model, bounds, and configuration.
 

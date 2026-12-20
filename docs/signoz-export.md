@@ -24,11 +24,12 @@ Metrics provide low-cardinality operational series:
 - PSI, VM, and block-I/O series by stable resource, counter, or device.
 - Kubelet node gauges and pod usage aggregated by namespace.
 - Node conditions and event counts by event type and reason.
+- Unready pod and container restart counts by namespace, plus ready, desired, and restart gauges for each pod that is not ready. A `Succeeded` pod is not unready.
 - Job totals by namespace and CronJob timing by configured name.
 - Freshness and resource conditions by configured stable names.
 - Volume state by namespace and PVC.
 - Root filesystem and per-source health.
 
-Metrics deliberately exclude pod, container, process, event-object, and generated PV names. Detailed source output remains available as one structured OTLP log per source. Each log body is JSON with `source` and `snapshot` fields.
+Metrics exclude container, process, event-object, and generated PV names. A pod is named only while it is not ready. Detailed source output remains available as one structured OTLP log per source. Each log body is JSON with `source` and `snapshot` fields.
 
 Continued in [export bounds and operation](signoz-export-bounds.md).

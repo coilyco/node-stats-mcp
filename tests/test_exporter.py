@@ -181,6 +181,7 @@ def test_collect_sources_preserves_a_source_exception(
 
     monkeypatch.setattr(exporter.server, "get_node_pressure_stalls", fail_contention)
     monkeypatch.setattr(exporter.server, "get_k3s_resource_usage", empty_async)
+    monkeypatch.setattr(exporter.server, "get_k3s_pods", lambda limit: {"pods": []})
     monkeypatch.setattr(exporter.server, "get_k3s_node_health", empty_async)
     monkeypatch.setattr(exporter.server, "get_k3s_scheduled_work", empty_async)
     monkeypatch.setattr(exporter.server, "get_configured_freshness", lambda: {"errors": []})
@@ -192,6 +193,7 @@ def test_collect_sources_preserves_a_source_exception(
     assert set(snapshots) == {
         "contention",
         "kubelet",
+        "pods",
         "health",
         "scheduled_work",
         "freshness",
@@ -221,6 +223,7 @@ def test_collect_sources_does_not_schedule_mcp_process_volume_snapshot(
 
     monkeypatch.setattr(exporter.server, "get_node_pressure_stalls", lambda limit: {"errors": []})
     monkeypatch.setattr(exporter.server, "get_k3s_resource_usage", empty_async)
+    monkeypatch.setattr(exporter.server, "get_k3s_pods", lambda limit: {"pods": []})
     monkeypatch.setattr(exporter.server, "get_k3s_node_health", empty_async)
     monkeypatch.setattr(exporter.server, "get_k3s_scheduled_work", empty_async)
     monkeypatch.setattr(exporter.server, "get_configured_freshness", lambda: {"errors": []})
@@ -284,3 +287,57 @@ def test_one_signal_failure_does_not_cancel_the_other(
     assert result.metrics_status is None
     assert result.logs_status == 200
     assert result.errors == ("metrics: OSError: collector refused metrics",)
+
+
+def _pod(namespace: str, name: str, phase: str, *ready: bool, **extra: Any) -> dict[str, Any]:
+    return {
+        "namespace": namespace,
+        "pod": name,
+        "phase": phase,
+        "restart_count": extra.pop("restarts", 0),
+        "containers": [{"name": f"c{i}", "ready": value} for i, value in enumerate(ready)],
+        **extra,
+    }
+
+
+def test_pod_readiness_names_only_the_unready_pods_and_counts_every_namespace() -> None:
+    wedged = _pod("sirens", "worker-1", "Running", True, False, restarts=7)
+    wedged["containers"][1]["state_detail"] = {"reason": "CreateContainerConfigError"}
+    pods = [
+        wedged,
+        _pod("sirens", "intake-1", "Running", True),
+        _pod("apps", "web-1", "Running", True, True),
+        _pod("apps", "job-1", "Succeeded", False),
+        _pod("apps", "pull-1", "Pending", False),
+    ]
+    listing = {"pods": pods, "pod_count": 5, "returned_pod_count": 5, "errors": []}
+
+    summary = exporter.pod_readiness(listing, limit=50)
+
+    assert summary["not_ready_count"] == 2
+    assert summary["pods_truncated"] is False
+    assert [pod["pod"] for pod in summary["not_ready_pods"]] == ["worker-1", "pull-1"]
+    points = exporter.metric_points({"pods": summary}, cycle_duration_seconds=1.0)
+    by_name: dict[str, dict[str, float]] = {}
+    for point in points:
+        key = point.attributes.get("pod") or point.attributes.get("namespace")
+        by_name.setdefault(point.name, {})[str(key)] = point.value
+    assert by_name["node_stats.kubernetes.namespace.pods.not_ready"] == {"apps": 1, "sirens": 1}
+    assert by_name["node_stats.kubernetes.namespace.container.restarts"]["sirens"] == 7
+    assert by_name["node_stats.kubernetes.pod.containers.ready"] == {"worker-1": 1, "pull-1": 0}
+    assert by_name["node_stats.kubernetes.pod.containers.desired"] == {"worker-1": 2, "pull-1": 1}
+    reasons = {p.attributes["reason"] for p in points if p.attributes.get("pod") == "worker-1"}
+    assert reasons == {"CreateContainerConfigError"}
+
+
+def test_pod_readiness_says_when_it_could_not_name_or_list_every_pod() -> None:
+    pods = [_pod("apps", f"p{i}", "Pending", False) for i in range(3)]
+    listing = {"pods": pods, "pod_count": 9, "returned_pod_count": 3, "errors": ["api"]}
+
+    summary = exporter.pod_readiness(listing, limit=2)
+
+    assert len(summary["not_ready_pods"]) == 2
+    assert summary["not_ready_count"] == 3
+    assert summary["not_ready_truncated"] is True
+    assert summary["pods_truncated"] is True
+    assert summary["errors"] == ["api"]
