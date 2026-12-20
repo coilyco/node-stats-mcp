@@ -2186,9 +2186,17 @@ def get_k3s_pods(
     return _k3s_pods(namespace, name, name_prefix, limit)
 
 
-def get_k3s_container_memory() -> dict[str, Any]:
-    """Approximate k3s container memory from metrics-server or host cgroup RSS."""
-    return _k8s_container_memory()
+def get_k3s_container_memory(limit: int = 50) -> dict[str, Any]:
+    """Approximate k3s container memory, largest first, from metrics-server or cgroup RSS."""
+    result = _k8s_container_memory()
+    containers = result.pop("containers")
+    cap = max(1, min(limit, 500))
+    return {
+        **result,
+        "container_count": len(containers),
+        "returned_container_count": min(len(containers), cap),
+        "containers": containers[:cap],
+    }
 
 
 def get_k3s_process_attribution(limit: int = 10, sort_by: str = "memory") -> dict[str, Any]:
@@ -2197,7 +2205,13 @@ def get_k3s_process_attribution(limit: int = 10, sort_by: str = "memory") -> dic
         raise ValueError("sort_by must be 'cpu' or 'memory'")
     processes, errors = _process_inventory(sort_by=sort_by)
     cap = max(1, min(limit, 100))
-    return {"sort_by": sort_by, "processes": processes[:cap], "errors": errors}
+    return {
+        "sort_by": sort_by,
+        "process_count": len(processes),
+        "returned_process_count": min(len(processes), cap),
+        "processes": processes[:cap],
+        "errors": errors,
+    }
 
 
 async def get_k3s_volume_usage(
@@ -3245,7 +3259,7 @@ def get_memory_info() -> dict[str, Any]:
     return {"virtual": psutil.virtual_memory()._asdict(), "swap": psutil.swap_memory()._asdict()}
 
 
-def get_disk_info() -> dict[str, Any]:
+def get_disk_info(limit: int = 100) -> dict[str, Any]:
     """Usage and mount info for the node's real filesystems (under ROOTFS).
 
     `options` carries the mount flags, which is where quota enforcement shows up
@@ -3273,7 +3287,14 @@ def get_disk_info() -> dict[str, Any]:
                 "usage": usage,
             }
         )
-    return {"partitions": partitions}
+    # Mounts with a reading first, so the cap never drops one for an empty one.
+    partitions.sort(key=lambda entry: not entry["usage"])
+    cap = max(1, min(limit, 500))
+    return {
+        "partition_count": len(partitions),
+        "returned_partition_count": min(len(partitions), cap),
+        "partitions": partitions[:cap],
+    }
 
 
 def get_filesystem_pressure() -> dict[str, Any]:
@@ -3793,7 +3814,13 @@ def get_top_processes(limit: int = 10, sort_by: str = "cpu") -> dict[str, Any]:
         procs.append(proc.info)
     key = "cpu_percent" if sort_by == "cpu" else "memory_percent"
     procs.sort(key=lambda p: p.get(key) or 0.0, reverse=True)
-    return {"sort_by": sort_by, "processes": procs[: max(1, min(limit, 100))]}
+    cap = max(1, min(limit, 100))
+    return {
+        "sort_by": sort_by,
+        "process_count": len(procs),
+        "returned_process_count": min(len(procs), cap),
+        "processes": procs[:cap],
+    }
 
 
 def get_system_snapshot() -> dict[str, Any]:
@@ -3870,6 +3897,37 @@ def _rss_mb() -> int:
     return pages * os.sysconf("SC_PAGE_SIZE") // (1024 * 1024)
 
 
+# Short collections that bound or qualify a result, so they ride ahead of the data.
+_CAVEAT_KEYS = frozenset(
+    {"errors", "notes", "warnings", "configuration_errors", "filtering", "selection", "refresh"}
+)
+_BULK_TEXT_CHARS = 200
+
+
+def _coverage_first(value: Any) -> Any:
+    """Order every object as scalars, caveats, objects, then lists and long text.
+
+    A consumer that caps a result keeps its head, so what says how much was
+    seen has to be there (COI-175). The order is stable within each group.
+    """
+    if isinstance(value, list):
+        return [_coverage_first(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+
+    def rank(item: tuple[str, Any]) -> int:
+        key, child = item
+        if key in _CAVEAT_KEYS:
+            return 1
+        if isinstance(child, dict):
+            return 2
+        if isinstance(child, list) or (isinstance(child, str) and len(child) > _BULK_TEXT_CHARS):
+            return 3
+        return 0
+
+    return {key: _coverage_first(child) for key, child in sorted(value.items(), key=rank)}
+
+
 def _logged(tool: Callable[..., Any]) -> Callable[..., Any]:
     """Log both ends of a call, so a kill mid-walk leaves a start naming its tool."""
     name = tool.__name__
@@ -3890,14 +3948,14 @@ def _logged(tool: Callable[..., Any]) -> Callable[..., Any]:
         @functools.wraps(tool)
         async def call_async(*args: Any, **kwargs: Any) -> Any:
             with span():
-                return await tool(*args, **kwargs)
+                return _coverage_first(await tool(*args, **kwargs))
 
         return call_async
 
     @functools.wraps(tool)
     def call(*args: Any, **kwargs: Any) -> Any:
         with span():
-            return tool(*args, **kwargs)
+            return _coverage_first(tool(*args, **kwargs))
 
     return call
 
