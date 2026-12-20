@@ -18,11 +18,12 @@ import re
 import socket
 import ssl
 import stat
+import sys
 import tempfile
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -61,6 +62,7 @@ _CONNTRACK_COUNT_PATH = "/proc/sys/net/netfilter/nf_conntrack_count"
 _CONNTRACK_MAX_PATH = "/proc/sys/net/netfilter/nf_conntrack_max"
 _CONNTRACK_STAT_PATH = "/proc/net/stat/nf_conntrack"
 _EPHEMERAL_RANGE_PATH = "/proc/sys/net/ipv4/ip_local_port_range"
+_CPU_SAMPLE_SECONDS = 0.3
 # Six labelled lines, constant cost. /proc/net/tcp is one line per socket and is
 # longest exactly when load peaks. See docs/tools-network.md.
 _SOCKSTAT_PATH = "/proc/net/sockstat"
@@ -3255,6 +3257,11 @@ def _k3s_volume_usage(
     }
 
 
+def _load_average() -> list[float] | None:
+    # psutil emulates load on Windows and answers zeros until its sampler has run.
+    return None if sys.platform == "win32" else list(psutil.getloadavg())
+
+
 def get_cpu_info() -> dict[str, Any]:
     """CPU utilization, core counts, and per-core percentages for this node."""
     return {
@@ -3262,7 +3269,7 @@ def get_cpu_info() -> dict[str, Any]:
         "per_core_percent": psutil.cpu_percent(interval=0.3, percpu=True),
         "logical_cores": psutil.cpu_count(),
         "physical_cores": psutil.cpu_count(logical=False),
-        "load_avg_1_5_15": list(psutil.getloadavg()),
+        "load_avg_1_5_15": _load_average(),
     }
 
 
@@ -3818,17 +3825,37 @@ def _select_interfaces(
 
 
 def get_top_processes(limit: int = 10, sort_by: str = "cpu") -> dict[str, Any]:
-    """Top processes by 'cpu' or 'memory'. Needs hostPID to see node processes."""
+    """Top processes by 'cpu' or 'memory'. Needs hostPID to see node processes.
+
+    `cpu_percent` is measured over `cpu_sample_seconds`, and 100 is one full core.
+    """
     if sort_by not in ("cpu", "memory"):
         raise ValueError("sort_by must be 'cpu' or 'memory'")
+    started = []
+    for proc in psutil.process_iter(["pid", "name", "username", "memory_percent"]):
+        # Windows lists its idle task as a process, which would top every CPU sort.
+        if sys.platform == "win32" and proc.info["pid"] == 0:
+            continue
+        # A first reading is always 0.0, so this one only starts the clock.
+        with suppress(psutil.Error):
+            proc.cpu_percent(None)
+        started.append(proc)
+    time.sleep(_CPU_SAMPLE_SECONDS)
     procs = []
-    for proc in psutil.process_iter(["pid", "name", "username", "cpu_percent", "memory_percent"]):
-        procs.append(proc.info)
+    for proc in started:
+        try:
+            cpu: float | None = proc.cpu_percent(None)
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.Error:
+            cpu = None
+        procs.append({**proc.info, "cpu_percent": cpu})
     key = "cpu_percent" if sort_by == "cpu" else "memory_percent"
     procs.sort(key=lambda p: p.get(key) or 0.0, reverse=True)
     cap = max(1, min(limit, 100))
     return {
         "sort_by": sort_by,
+        "cpu_sample_seconds": _CPU_SAMPLE_SECONDS,
         "process_count": len(procs),
         "returned_process_count": min(len(procs), cap),
         "processes": procs[:cap],
@@ -3842,7 +3869,7 @@ def get_system_snapshot() -> dict[str, Any]:
     return {
         "cpu_percent": psutil.cpu_percent(interval=0.3),
         "memory": psutil.virtual_memory()._asdict(),
-        "load_avg_1_5_15": list(psutil.getloadavg()),
+        "load_avg_1_5_15": _load_average(),
         "boot_time_epoch": boot,
         "uptime_seconds": now - boot,
         "logged_in_users": [u._asdict() for u in psutil.users()],
