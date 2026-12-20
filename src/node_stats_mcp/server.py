@@ -3583,7 +3583,7 @@ def _conntrack() -> dict[str, Any]:
         "count": count,
         "max": maximum,
         "utilization": utilization,
-        "cpus": cpus,
+        "cpus": cpus or None,
         # Summed across CPUs. Only movement is interpretable. See
         # docs/tools-network.md.
         "totals": totals,
@@ -3616,7 +3616,7 @@ def _socket_states() -> dict[str, Any]:
     except (psutil.AccessDenied, PermissionError):
         return {
             "states": {},
-            "total": 0,
+            "total": None,
             "summary": summary,
             "ephemeral": ephemeral,
             "notes": [
@@ -3916,11 +3916,20 @@ _CAVEAT_KEYS = frozenset(
 _BULK_TEXT_CHARS = 200
 
 
+def _unread(key: str, child: Any, within: dict[str, Any]) -> bool:
+    """A zero count of an empty list beside an error is no reading, not a zero."""
+    if child != 0 or not key.endswith("_count") or not within.get("errors"):
+        return False
+    listed = key.removeprefix("returned_").removesuffix("_count") + "s"
+    return listed in within and not within[listed]
+
+
 def _coverage_first(value: Any) -> Any:
     """Order every object as scalars, caveats, objects, then lists and long text.
 
     A consumer that caps a result keeps its head, so what says how much was
-    seen has to be there (COI-175). The order is stable within each group.
+    seen has to be there (COI-175). The order is stable within each group, and a
+    count that could not be read is null.
     """
     if isinstance(value, list):
         return [_coverage_first(item) for item in value]
@@ -3937,7 +3946,10 @@ def _coverage_first(value: Any) -> Any:
             return 3
         return 0
 
-    return {key: _coverage_first(child) for key, child in sorted(value.items(), key=rank)}
+    return {
+        key: None if _unread(key, child, value) else _coverage_first(child)
+        for key, child in sorted(value.items(), key=rank)
+    }
 
 
 def _logged(tool: Callable[..., Any]) -> Callable[..., Any]:

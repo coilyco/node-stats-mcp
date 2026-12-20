@@ -61,7 +61,8 @@ age of its last filesystem collection, for a Gatus probe. See
 
 Every tool result puts counts, flags, and errors ahead of its lists and long
 text, so a consumer that keeps only the head still learns how much it saw.
-Capped lists report how many there were and how many came back.
+Capped lists report how many there were and how many came back. A value that
+could not be read is null, never zero.
 
 ## Crash reporting and traces
 
