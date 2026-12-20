@@ -2443,7 +2443,16 @@ def _scan_result(path: Path, exists: bool) -> dict[str, Any]:
         "truncated": False,
         "truncation_reason": None,
         "timed_out": False,
+        "size_is_lower_bound": False,
     }
+
+
+def _mark_size_floor(result: dict[str, Any]) -> dict[str, Any]:
+    """A scan that stopped early or skipped entries holds a floor, not a total."""
+    result["size_is_lower_bound"] = bool(
+        result["truncated"] or result["permission_errors"] or result["scan_errors"]
+    )
+    return result
 
 
 def _stop_reason(budget: _ScanBudget) -> str | None:
@@ -2469,7 +2478,7 @@ def _du_path(
         exists = False
         result = _scan_result(path, exists=False)
         _record_scan_error(result, exc)
-        return result
+        return _mark_size_floor(result)
     if not exists:
         return _scan_result(path, exists=False)
 
@@ -2524,7 +2533,7 @@ def _du_path(
         except OSError as exc:
             _record_scan_error(result, exc)
 
-    return result
+    return _mark_size_floor(result)
 
 
 def _coalesced_pressure_paths() -> tuple[list[Path], list[dict[str, str]]]:
@@ -2652,7 +2661,7 @@ def _scan_pressure_children(
         scan = _scan_result(path, exists=True)
         scan["truncated"] = True
         scan["truncation_reason"] = "global_entry_budget"
-        scans[str(path)] = scan
+        scans[str(path)] = _mark_size_floor(scan)
     return scans, {
         "max_entries_per_child": entry_budget,
         "total_entries_scanned": total_entries_scanned,
@@ -2721,6 +2730,12 @@ def _pressure_path_usage(limit: int, max_entries_per_path: int) -> dict[str, Any
         root["timed_out"] = root["discovery_timed_out"] or any(
             child["timed_out"] for child in child_scans
         )
+        root["size_is_lower_bound"] = bool(
+            root["truncated"]
+            or root["permission_errors"]
+            or root["scan_errors"]
+            or any(child["size_is_lower_bound"] for child in child_scans)
+        )
         paths.append(root)
 
     discovery_scan_errors = (
@@ -2731,8 +2746,11 @@ def _pressure_path_usage(limit: int, max_entries_per_path: int) -> dict[str, Any
     )
     discovery_truncated = any(root["discovery_truncated"] for root, _ in roots)
     timed_out = any(root["timed_out"] for root, _ in roots)
+    floor_paths = [root["path"] for root in paths if root["size_is_lower_bound"]]
     return {
         "paths": paths,
+        "totals_are_lower_bounds": bool(floor_paths),
+        "lower_bound_paths": floor_paths,
         "configured_paths": list(_PRESSURE_PATHS),
         "skipped_nested_paths": skipped_nested_paths,
         "limit_per_root": child_limit,
