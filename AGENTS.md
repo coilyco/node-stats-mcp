@@ -44,7 +44,7 @@ dependency needs a reason.
 
 Push to main. CI tests, publishes one source-SHA image to GHCR, and
 proves the remote manifest exists. There is no version bump or moving tag.
-Deferred cleanup gets a Forgejo issue, never a silent skip.
+Deferred cleanup gets a tracker record, never a silent skip.
 
 ## Agent rules
 
