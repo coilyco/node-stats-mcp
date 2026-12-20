@@ -2469,6 +2469,11 @@ def _record_scan_error(result: dict[str, Any], exc: OSError) -> None:
         result["errors"].append(str(exc))
 
 
+# The walk reads the clock once per this many entries, since time.monotonic() per entry
+# costs more than the stat it guards.
+_DU_CLOCK_EVERY = 256
+
+
 def _du_path(
     path: Path, max_entries: int, root_device: int | None, budget: _ScanBudget
 ) -> dict[str, Any]:
@@ -2483,57 +2488,117 @@ def _du_path(
         return _scan_result(path, exists=False)
 
     result = _scan_result(path, exists=True)
-    stack = [path]
-    while stack:
-        if reason := _stop_reason(budget):
+    try:
+        root_stat = path.lstat()
+    except FileNotFoundError:
+        return _mark_size_floor(result)
+    except PermissionError:
+        result["permission_errors"] += 1
+        return _mark_size_floor(result)
+    except OSError as exc:
+        _record_scan_error(result, exc)
+        return _mark_size_floor(result)
+    _du_walk(str(path), root_stat, max_entries, root_device, budget, result)
+    return _mark_size_floor(result)
+
+
+def _du_walk(
+    top: str,
+    top_stat: os.stat_result,
+    max_entries: int,
+    root_device: int | None,
+    budget: _ScanBudget,
+    result: dict[str, Any],
+) -> None:
+    """Sum allocated bytes under `top` with str paths and DirEntry stats, no Path objects."""
+    base = budget.entries_scanned
+    scanned = 0
+    size = 0
+    skipped = 0
+    stack: list[str] = []
+    reason: str | None = None
+
+    def stop() -> str | None:
+        budget.entries_scanned = base + scanned
+        return _stop_reason(budget)
+
+    def finish() -> None:
+        budget.entries_scanned = base + scanned
+        result["size_bytes"] += size
+        result["entries_scanned"] += scanned
+        result["skipped_different_filesystem"] += skipped
+        if reason is not None:
             result["truncated"] = True
             result["truncation_reason"] = reason
             result["timed_out"] = reason == "timeout"
-            break
+
+    reason = stop()
+    if reason is not None:
+        return finish()
+    if root_device is not None and top_stat.st_dev != root_device:
+        skipped += 1
+        return finish()
+    size += _allocated_bytes(top_stat)
+    scanned += 1
+    if scanned >= max_entries:
+        reason = "per_path_entry_cap"
+        return finish()
+    if base + scanned >= budget.max_entries:
+        reason = "global_entry_budget"
+        return finish()
+    if stat.S_ISDIR(top_stat.st_mode):
+        stack.append(top)
+
+    since_clock = 0
+    s_isdir = stat.S_ISDIR
+    while stack:
         current = stack.pop()
-        try:
-            current_stat = current.lstat()
-        except FileNotFoundError:
-            continue
-        except PermissionError:
-            result["permission_errors"] += 1
-            continue
-        except OSError as exc:
-            _record_scan_error(result, exc)
-            continue
-        if root_device is not None and current_stat.st_dev != root_device:
-            result["skipped_different_filesystem"] += 1
-            continue
-        result["size_bytes"] += _allocated_bytes(current_stat)
-        result["entries_scanned"] += 1
-        budget.entries_scanned += 1
-        if result["entries_scanned"] >= max_entries:
-            result["truncated"] = True
-            result["truncation_reason"] = "per_path_entry_cap"
-            break
-        if budget.entries_scanned >= budget.max_entries:
-            result["truncated"] = True
-            result["truncation_reason"] = "global_entry_budget"
-            break
-        if not stat.S_ISDIR(current_stat.st_mode):
-            continue
+        reason = stop()
+        if reason is not None:
+            return finish()
         try:
             with os.scandir(current) as children:
+                # A slow open is the likeliest place for the clock to have run out.
+                reason = stop()
+                if reason is not None:
+                    return finish()
                 for child in children:
-                    if reason := _stop_reason(budget):
-                        result["truncated"] = True
-                        result["truncation_reason"] = reason
-                        result["timed_out"] = reason == "timeout"
-                        break
-                    stack.append(Path(child.path))
+                    since_clock += 1
+                    if since_clock >= _DU_CLOCK_EVERY:
+                        since_clock = 0
+                        reason = stop()
+                        if reason is not None:
+                            return finish()
+                    try:
+                        child_stat = child.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    except PermissionError:
+                        result["permission_errors"] += 1
+                        continue
+                    except OSError as exc:
+                        _record_scan_error(result, exc)
+                        continue
+                    if root_device is not None and child_stat.st_dev != root_device:
+                        skipped += 1
+                        continue
+                    size += _allocated_bytes(child_stat)
+                    scanned += 1
+                    if scanned >= max_entries:
+                        reason = "per_path_entry_cap"
+                        return finish()
+                    if base + scanned >= budget.max_entries:
+                        reason = "global_entry_budget"
+                        return finish()
+                    if s_isdir(child_stat.st_mode):
+                        stack.append(child.path)
         except PermissionError:
             result["permission_errors"] += 1
         except FileNotFoundError:
             continue
         except OSError as exc:
             _record_scan_error(result, exc)
-
-    return _mark_size_floor(result)
+    return finish()
 
 
 def _coalesced_pressure_paths() -> tuple[list[Path], list[dict[str, str]]]:
