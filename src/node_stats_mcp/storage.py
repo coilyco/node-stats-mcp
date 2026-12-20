@@ -19,6 +19,8 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+# A k3s node has hundreds of overlay mounts, which made one result 290 KB (COI-1006).
+_MAX_REPORTED_MOUNTS = 20
 _MOUNT_ESCAPE_RE = re.compile(r"\\([0-7]{3})")
 _MEMORY_FILESYSTEMS = {"tmpfs", "ramfs"}
 _OVERLAY_FILESYSTEMS = {"overlay", "overlayfs"}
@@ -685,6 +687,9 @@ class HostUsageSnapshots:
         self.rootfs = str(rootfs)
         self.profiles = {profile.name: profile for profile in profiles}
         self._lock = threading.Lock()
+        # One walk at a time: each fills the kernel's file metadata cache, charged to
+        # this container, and two at once ran it past its memory limit (COI-1006).
+        self._walk_lock = threading.Lock()
         self._snapshots: dict[str, dict[str, Any]] = {}
         self._refresh_started: dict[str, float] = {}
 
@@ -704,7 +709,8 @@ class HostUsageSnapshots:
 
     def _refresh(self, profile: UsageProfile) -> None:
         try:
-            snapshot = scan_usage_profile(self.rootfs, profile)
+            with self._walk_lock:
+                snapshot = scan_usage_profile(self.rootfs, profile)
         except Exception as exc:  # pragma: no cover - defensive thread boundary
             snapshot = {
                 "profile": profile.name,
@@ -755,6 +761,10 @@ class HostUsageSnapshots:
 
         cap = max(1, min(limit, 100))
         if snapshot is not None:
+            mounts = snapshot.get("excluded_mounts")
+            if isinstance(mounts, list):
+                # excluded_mount_count still carries the total.
+                snapshot["excluded_mounts"] = mounts[:_MAX_REPORTED_MOUNTS]
             children = snapshot.get("children")
             if isinstance(children, list):
                 snapshot["returned_child_count"] = min(len(children), cap)
