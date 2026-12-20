@@ -70,9 +70,9 @@ node, with no per-process event cap (`src/node_stats_mcp/crash.py`). A tool that
 raises returns an error result, so it counts as handled and stays out, as do
 error logs and deliberate 5xx responses (teable:coilyco/deploy#8347).
 
-The server also traces a share of its HTTP requests, 0.1 by default. A trace is
-timing only: argv, log lines, request bodies, headers, and Kubernetes API paths
-are removed before it leaves. It names no tool.
+The server also traces a share of its HTTP requests, 0.1 by default. A trace
+carries timing and tool names: arguments, results, argv, log lines, request
+bodies, headers, and Kubernetes API paths are removed before it leaves.
 
 ## Security and configuration
 

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import subprocess
+import sys
 from typing import Any
 
 import pytest
 import sentry_sdk
-from mcp.server.fastmcp import FastMCP
 from sentry_sdk.transport import Transport
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
@@ -118,37 +120,71 @@ def test_every_crash_is_sent_with_no_per_minute_cap(captured: Any) -> None:
     assert len(captured.events) == 60
 
 
-def test_a_traced_mcp_request_carries_no_arguments_argv_or_logs(
-    captured: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv(crash.TRACES_SAMPLE_RATE_ENV, "1.0")
-    monkeypatch.setattr("sys.argv", ["node-stats-mcp", "--secret-argv-marker"])
-    crash.init_crash_reporting("mcp_server")
-    server = FastMCP("traced", stateless_http=True, json_response=True)
+# A fresh interpreter, so the server is built in the order production builds it.
+_SERVE_CALLS = """
+import json
+import logging
 
-    @server.tool()
-    def stat_path(path: str) -> str:
-        logging.getLogger("node_stats_mcp.test").warning("log-line-marker")
-        return "ok"
+import sentry_sdk
+from mcp.server.fastmcp import FastMCP
+from sentry_sdk.transport import Transport
+from starlette.testclient import TestClient
 
-    call = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": "stat_path", "arguments": {"path": "/var/log/path-marker"}},
-    }
-    headers = {"Accept": "application/json, text/event-stream"}
-    with TestClient(server.streamable_http_app(), base_url="http://127.0.0.1:8000") as client:
-        assert client.post("/mcp", json=call, headers=headers).status_code == 200
+sent = []
+
+
+class Capture(Transport):
+    def capture_envelope(self, envelope):
+        for item in (envelope.get_event(), envelope.get_transaction_event()):
+            if item is not None:
+                sent.append(item)
+
+
+real_init = sentry_sdk.init
+sentry_sdk.init = lambda **kwargs: real_init(transport=Capture(), **kwargs)
+
+
+def drive(self, **_kwargs):
+    accept = {"Accept": "application/json, text/event-stream"}
+    params = {"protocolVersion": "2025-03-26", "capabilities": {}}
+    params["clientInfo"] = {"name": "t", "version": "1"}
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params}
+    with TestClient(self.streamable_http_app(), base_url="http://127.0.0.1:8000") as client:
+        opened = client.post("/mcp", json=init, headers=accept)
+        session = {**accept, "mcp-session-id": opened.headers["mcp-session-id"]}
+        ready = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+        client.post("/mcp", json=ready, headers=session)
+        calls = [("get_memory_info", {}), ("stat_path", {"path": "/path-marker"})]
+        for number, (name, arguments) in enumerate(calls, start=2):
+            call = {"jsonrpc": "2.0", "id": number, "method": "tools/call"}
+            call["params"] = {"name": name, "arguments": arguments}
+            logging.getLogger("node_stats_mcp.test").warning("log-line-marker")
+            client.post("/mcp", json=call, headers=session).raise_for_status()
     sentry_sdk.flush()
 
-    (trace,) = captured.transactions
-    assert trace["tags"]["node"] == "node-b"
-    spans = [span for span in trace["spans"] if span["op"] == "mcp.server"]
-    assert spans[0]["data"]["mcp.tool.name"] == "stat_path"
-    sent = json.dumps(trace, default=str)
-    for marker in ("path-marker", "argv-marker", "log-line-marker"):
-        assert marker not in sent
+
+FastMCP.run = drive
+from node_stats_mcp.__main__ import main
+
+main()
+print(json.dumps(sent, default=str))
+"""
+
+
+def test_served_tools_are_traced_by_name_as_production_starts_them() -> None:
+    env = {**os.environ, "SENTRY_DSN": DSN, crash.TRACES_SAMPLE_RATE_ENV: "1.0"}
+    command = [sys.executable, "-c", _SERVE_CALLS, "--secret-argv-marker"]
+
+    run = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=60)
+
+    sent = json.loads(run.stdout.splitlines()[-1])
+    assert all(item["type"] == "transaction" for item in sent), "a raising tool is not a crash"
+    spans = [span for item in sent for span in item["spans"]]
+    tools = [span["data"].get("mcp.tool.name") for span in spans]
+    assert [tool for tool in tools if tool] == ["get_memory_info", "stat_path"]
+    whole = run.stdout.splitlines()[-1]
+    for marker in ("path-marker", "argv-marker", "log-line-marker", "mcp.session.id"):
+        assert marker not in whole
 
 
 def test_a_trace_keeps_only_mcp_spans() -> None:
@@ -162,7 +198,9 @@ def test_a_trace_keeps_only_mcp_spans() -> None:
 
     stripped: Any = crash._strip_trace(event, {})
 
-    assert stripped["spans"] == [{"op": "mcp.server", "data": {"mcp.tool.name": "t"}}]
+    assert stripped["spans"] == [
+        {"op": "mcp.server", "description": "t", "data": {"mcp.tool.name": "t"}}
+    ]
     assert stripped["request"] == {"method": "POST", "url": "http://n/mcp"}
 
 
