@@ -149,11 +149,77 @@ def load_config(*, require_endpoint: bool = True) -> ExportConfig:
     )
 
 
+def _not_ready_reason(pod: Mapping[str, Any]) -> str:
+    """The first thing that says why: the pod's own reason, then a container's."""
+    if pod.get("reason"):
+        return str(pod["reason"])
+    for container in _items(pod.get("init_containers")) + _items(pod.get("containers")):
+        reason = _mapping(container.get("state_detail")).get("reason")
+        if reason and reason != "Completed":
+            return str(reason)
+    return ""
+
+
+def pod_readiness(listing: Mapping[str, Any], limit: int) -> dict[str, Any]:
+    """Reduce a pod listing to per-namespace counts plus the pods that are not ready.
+
+    Only unready pods are named, so pod cardinality follows the breakage rather
+    than the cluster. A Succeeded pod finished its work and is not unready.
+    """
+    namespaces: dict[str, Counter[str]] = defaultdict(Counter)
+    not_ready: list[dict[str, Any]] = []
+    for pod in _items(listing.get("pods")):
+        namespace = str(pod.get("namespace") or "default")
+        containers = _items(pod.get("containers"))
+        ready = sum(1 for container in containers if container.get("ready"))
+        restarts = int(_number(pod.get("restart_count")) or 0)
+        unready = pod.get("phase") != "Succeeded" and (
+            pod.get("phase") != "Running" or ready < len(containers)
+        )
+        namespaces[namespace].update(pods=1, restarts=restarts, not_ready=int(unready))
+        if unready:
+            not_ready.append(
+                {
+                    "namespace": namespace,
+                    "pod": str(pod.get("pod") or ""),
+                    "phase": str(pod.get("phase") or "Unknown"),
+                    "reason": _not_ready_reason(pod),
+                    "containers_ready": ready,
+                    "containers_desired": len(containers),
+                    "restarts": restarts,
+                }
+            )
+    total = int(_number(listing.get("pod_count")) or 0)
+    return {
+        "pod_count": total,
+        "not_ready_count": len(not_ready),
+        "not_ready_truncated": len(not_ready) > limit,
+        "pods_truncated": total > int(_number(listing.get("returned_pod_count")) or 0),
+        "errors": list(listing.get("errors") or []),
+        "namespaces": [
+            {
+                "namespace": name,
+                "pods": counts["pods"],
+                "not_ready": counts["not_ready"],
+                "restarts": counts["restarts"],
+            }
+            for name, counts in sorted(namespaces.items())
+        ],
+        "not_ready_pods": not_ready[:limit],
+    }
+
+
+def _collect_pod_readiness(limit: int) -> dict[str, Any]:
+    # The listing is read at its own maximum: the export limit bounds named pods only.
+    return pod_readiness(server.get_k3s_pods(limit=500), limit)
+
+
 async def collect_sources(limit: int, *, include_volume: bool) -> dict[str, dict[str, Any]]:
     """Collect independent bounded sources concurrently and preserve partial results."""
     collectors: list[tuple[str, Awaitable[dict[str, Any]]]] = [
         ("contention", asyncio.to_thread(server.get_node_pressure_stalls, limit)),
         ("kubelet", server.get_k3s_resource_usage(limit)),
+        ("pods", asyncio.to_thread(_collect_pod_readiness, limit)),
         ("health", server.get_k3s_node_health(limit, 24)),
         ("scheduled_work", server.get_k3s_scheduled_work(limit)),
         ("freshness", asyncio.to_thread(server.get_configured_freshness)),
@@ -447,6 +513,31 @@ def _health_points(points: list[MetricPoint], snapshot: Mapping[str, Any]) -> No
         )
 
 
+def _pod_readiness_points(points: list[MetricPoint], snapshot: Mapping[str, Any]) -> None:
+    for rollup in _items(snapshot.get("namespaces")):
+        attributes: dict[str, AttributeValue] = {"namespace": str(rollup.get("namespace"))}
+        _point(
+            points,
+            "node_stats.kubernetes.namespace.pods.not_ready",
+            rollup.get("not_ready"),
+            attributes=attributes,
+        )
+        _point(
+            points,
+            "node_stats.kubernetes.namespace.container.restarts",
+            rollup.get("restarts"),
+            attributes=attributes,
+        )
+    for pod in _items(snapshot.get("not_ready_pods")):
+        attributes = {key: str(pod.get(key)) for key in ("namespace", "pod", "phase", "reason")}
+        for name, key in (
+            ("node_stats.kubernetes.pod.containers.ready", "containers_ready"),
+            ("node_stats.kubernetes.pod.containers.desired", "containers_desired"),
+            ("node_stats.kubernetes.pod.restarts", "restarts"),
+        ):
+            _point(points, name, pod.get(key), attributes=attributes)
+
+
 def _scheduled_work_points(points: list[MetricPoint], snapshot: Mapping[str, Any]) -> None:
     job_rollups: dict[str, Counter[str]] = defaultdict(Counter)
     for job in _items(snapshot.get("jobs")):
@@ -702,6 +793,9 @@ def metric_points(
     kubelet = snapshots.get("kubelet")
     if kubelet is not None:
         _resource_usage_points(points, kubelet)
+    pods = snapshots.get("pods")
+    if pods is not None:
+        _pod_readiness_points(points, pods)
     health = snapshots.get("health")
     if health is not None:
         _health_points(points, health)

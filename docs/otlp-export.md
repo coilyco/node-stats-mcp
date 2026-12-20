@@ -4,7 +4,7 @@
 
 - **Same-image sidecar** - `node-stats-exporter` runs independently from the MCP process, so collector or export failures cannot take down the tool surface.
 - **Fast and slow cadences** - contention, kubelet resource usage, node health and events, scheduled work, freshness, configured conditions, and root-filesystem pressure export every minute by default. Bounded local-volume attribution exports every 15 minutes by default.
-- **Stable metrics** - node, namespace, device, CronJob, configured check, configured resource, and PVC dimensions support dashboards and alerts without pod, container, process, event-object, or generated PV names.
+- **Stable metrics** - node, namespace, device, CronJob, configured check, configured resource, and PVC dimensions support dashboards and alerts without container, process, event-object, or generated PV names. A pod is named only while it is not ready.
 - **Detailed structured logs** - one OTLP log per source retains the bounded source snapshot. Oversized records become valid JSON truncation envelopes.
 - **Independent signals** - metrics and logs use separate OTLP/HTTP requests. One signal may fail without cancelling the other, and the next cycle continues.
 - **Payload bounds** - collection limits, point caps, per-log caps, total signal payload caps, and HTTP timeouts are server-owned configuration.
