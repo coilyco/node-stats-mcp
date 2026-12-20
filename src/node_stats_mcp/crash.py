@@ -25,9 +25,11 @@ _log = logging.getLogger(__name__)
 TRACES_SAMPLE_RATE_ENV = "NODE_STATS_SENTRY_TRACES_SAMPLE_RATE"
 DEFAULT_TRACES_SAMPLE_RATE = 0.1
 
-# The MCP integration copies every tool argument here, host paths and pod names
-# included, whether or not PII is on.
-_ARGUMENT_PREFIX = "mcp.request.argument."
+# The MCP integration records arguments, host paths and pod names included,
+# whether or not PII is on. So its attributes are kept by name, never by exclusion.
+_MCP_ATTRIBUTES = frozenset(
+    {"mcp.tool.name", "mcp.method.name", "mcp.transport", "mcp.tool.result.is_error"}
+)
 
 # Frame locals and request bodies stay on to annotate a crash. These keys hold
 # process command lines and environments, which can carry secrets.
@@ -63,6 +65,26 @@ def traces_sample_rate() -> float:
     return rate
 
 
+def _public(attributes: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in attributes.items() if not k.startswith("mcp.") or k in _MCP_ATTRIBUTES}
+
+
+def _strip_trace_context(event: dict[str, Any]) -> None:
+    """The span in progress also rides on the event, where no scrubber looks."""
+    trace = (event.get("contexts") or {}).get("trace")
+    if isinstance(trace, dict) and isinstance(trace.get("data"), dict):
+        trace["data"] = _public(trace["data"])
+
+
+def _before_send(event: Event, _hint: dict[str, Any]) -> Event | None:
+    values = (event.get("exception") or {}).get("values") or []
+    # A tool that raises answers with an error result, so it is handled, not a crash.
+    if any((value.get("mechanism") or {}).get("type") == "mcp" for value in values):
+        return None
+    _strip_trace_context(event)  # type: ignore[arg-type]
+    return event
+
+
 def _strip_trace(event: Event, _hint: dict[str, Any]) -> Event:
     """Drop what a transaction carries beyond timing: argv, log lines, bodies, paths.
 
@@ -78,10 +100,12 @@ def _strip_trace(event: Event, _hint: dict[str, Any]) -> Event:
     for span in data.get("spans") or []:
         if not str(span.get("op", "")).startswith("mcp."):
             continue
-        attributes = span.get("data") or {}
-        kept = {k: v for k, v in attributes.items() if not k.startswith(_ARGUMENT_PREFIX)}
-        spans.append({**span, "data": kept})
+        kept = _public(span.get("data") or {})
+        # Rebuilt, because a resource span's own description carries the asked-for URI.
+        named = [kept.get("mcp.method.name"), kept.get("mcp.tool.name")]
+        spans.append({**span, "description": " ".join(filter(None, named)), "data": kept})
     data["spans"] = spans
+    _strip_trace_context(data)
     return data  # type: ignore[return-value]
 
 
@@ -98,6 +122,7 @@ def init_crash_reporting(component: str) -> bool:
         sentry_sdk.init(
             dsn=dsn,
             traces_sample_rate=traces_sample_rate(),
+            before_send=_before_send,
             before_send_transaction=_strip_trace,
             # No sentry-trace headers on calls to the Kubernetes API or a collector.
             trace_propagation_targets=[],
