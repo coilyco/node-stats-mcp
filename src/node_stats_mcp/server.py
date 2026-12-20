@@ -44,6 +44,8 @@ ROOTFS = os.environ.get("ROOTFS", "/")
 # Read prefixes, resolved against the symlink-collapsed path and interpreted
 # inside ROOTFS. Empty denies every file read. See docs/security.md.
 _READABLE_ROOTS = [r for r in os.environ.get("NODE_STATS_READABLE_ROOTS", "").split(":") if r]
+# Exact files whose size and mtime may be read, and never their contents.
+_STAT_ONLY_PATHS = [p for p in os.environ.get("NODE_STATS_STAT_ONLY_PATHS", "").split(":") if p]
 
 # Hard cap on the file readers so a tool call can never stream a huge file.
 _MAX_READ_BYTES = int(os.environ.get("NODE_STATS_MAX_READ_BYTES", "65536"))
@@ -2377,6 +2379,14 @@ def _resolve_readable(path: str) -> Path:
     return target
 
 
+def _resolve_statable(path: str) -> Path:
+    """A readable path, or one of the exact files listed for metadata only."""
+    target = Path(ROOTFS).joinpath(path.lstrip("/")).resolve()
+    if any(target == Path(ROOTFS).joinpath(p.lstrip("/")).resolve() for p in _STAT_ONLY_PATHS):
+        return target
+    return _resolve_readable(path)
+
+
 def _allocated_bytes(path_stat: os.stat_result) -> int:
     blocks = getattr(path_stat, "st_blocks", None)
     if blocks is not None:
@@ -3838,8 +3848,8 @@ def get_system_snapshot() -> dict[str, Any]:
 
 
 def stat_path(path: str) -> dict[str, Any]:
-    """Metadata (size, mode, mtime, type) for a path under the readable-root allowlist."""
-    target = _resolve_readable(path)
+    """Metadata (size, mode, mtime, type) for a readable or stat-only path."""
+    target = _resolve_statable(path)
     st = target.stat()
     return {
         "path": path,

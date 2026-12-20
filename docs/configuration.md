@@ -9,6 +9,7 @@ Every setting is an environment variable. Scan budgets are in
 - `PORT` (default 8080), `HOST` (default 0.0.0.0).
 - `ROOTFS` (default `/`) - where the host root is mounted in the pod (`/host` in the deploy).
 - `NODE_STATS_READABLE_ROOTS` - colon-separated read allowlist, interpreted inside `ROOTFS`.
+- `NODE_STATS_STAT_ONLY_PATHS` - colon-separated exact files `stat_path` may describe and nothing may read, inside `ROOTFS`.
 - `NODE_STATS_MAX_READ_BYTES` (default 65536).
 - `NODE_STATS_FRESHNESS_CHECKS` (default `[]`) - JSON list of fixed host-marker descriptors. Each object supplies `name`, absolute `path`, and positive `max_age_seconds`.
 - `NODE_STATS_DISK_WARN_PERCENT` (default 80).

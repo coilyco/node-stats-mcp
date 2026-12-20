@@ -2644,6 +2644,26 @@ def test_container_memory_says_how_many_it_left_out(monkeypatch: pytest.MonkeyPa
     assert len(got["containers"]) == 2
 
 
+def test_a_stat_only_file_gives_its_size_and_never_its_contents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "db").mkdir()
+    (tmp_path / "db" / "state.db").write_text("secret rows")
+    (tmp_path / "db" / "token").write_text("sibling")
+    monkeypatch.setenv("NODE_STATS_STAT_ONLY_PATHS", "/db/state.db")
+    server = _load(monkeypatch, str(tmp_path), "")
+
+    assert server.stat_path("/db/state.db")["size_bytes"] == 11
+    for refused in (
+        lambda: server.read_text_head("/db/state.db"),
+        lambda: server.read_text_tail("/db/state.db"),
+        lambda: server.stat_path("/db/token"),
+        lambda: server.stat_path("/db"),
+    ):
+        with pytest.raises(ValueError):
+            refused()
+
+
 def test_only_one_usage_walk_runs_at_a_time(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
