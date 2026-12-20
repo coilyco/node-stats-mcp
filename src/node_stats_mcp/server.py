@@ -3638,6 +3638,23 @@ def _parse_sockstat(text: str) -> dict[str, dict[str, int]]:
     return out
 
 
+def network_gauges() -> dict[str, int]:
+    """The instantaneous network readings, cheap enough to sample every few seconds.
+
+    Two single-value or six-line procfs reads, never the per-socket table. A
+    reading that cannot be taken is left out rather than reported as zero.
+    """
+    out: dict[str, int] = {}
+    count = _read_host_int(_CONNTRACK_COUNT_PATH)
+    if count is not None:
+        out["conntrack_entries"] = count
+    tcp = _parse_sockstat(_read_host_text(_SOCKSTAT_PATH) or "").get("TCP", {})
+    for field, name in (("inuse", "inuse"), ("tw", "time_wait"), ("orphan", "orphan")):
+        if field in tcp:
+            out[f"tcp_{name}"] = tcp[field]
+    return out
+
+
 def _parse_resolv_conf(text: str) -> dict[str, Any]:
     """Parse resolv.conf into the fields a DNS hypothesis actually turns on."""
     nameservers: list[str] = []

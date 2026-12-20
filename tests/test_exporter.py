@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -182,6 +183,9 @@ def test_collect_sources_preserves_a_source_exception(
     monkeypatch.setattr(exporter.server, "get_node_pressure_stalls", fail_contention)
     monkeypatch.setattr(exporter.server, "get_k3s_resource_usage", empty_async)
     monkeypatch.setattr(exporter.server, "get_k3s_pods", lambda limit: {"pods": []})
+    monkeypatch.setattr(exporter.server, "get_conntrack", lambda: {"totals": {}})
+    monkeypatch.setattr(exporter.server, "get_network_info", lambda: {"per_interface": {}})
+    monkeypatch.setattr(exporter.server, "network_gauges", dict)
     monkeypatch.setattr(exporter.server, "get_k3s_node_health", empty_async)
     monkeypatch.setattr(exporter.server, "get_k3s_scheduled_work", empty_async)
     monkeypatch.setattr(exporter.server, "get_configured_freshness", lambda: {"errors": []})
@@ -194,6 +198,7 @@ def test_collect_sources_preserves_a_source_exception(
         "contention",
         "kubelet",
         "pods",
+        "network",
         "health",
         "scheduled_work",
         "freshness",
@@ -224,6 +229,9 @@ def test_collect_sources_does_not_schedule_mcp_process_volume_snapshot(
     monkeypatch.setattr(exporter.server, "get_node_pressure_stalls", lambda limit: {"errors": []})
     monkeypatch.setattr(exporter.server, "get_k3s_resource_usage", empty_async)
     monkeypatch.setattr(exporter.server, "get_k3s_pods", lambda limit: {"pods": []})
+    monkeypatch.setattr(exporter.server, "get_conntrack", lambda: {"totals": {}})
+    monkeypatch.setattr(exporter.server, "get_network_info", lambda: {"per_interface": {}})
+    monkeypatch.setattr(exporter.server, "network_gauges", dict)
     monkeypatch.setattr(exporter.server, "get_k3s_node_health", empty_async)
     monkeypatch.setattr(exporter.server, "get_k3s_scheduled_work", empty_async)
     monkeypatch.setattr(exporter.server, "get_configured_freshness", lambda: {"errors": []})
@@ -239,7 +247,9 @@ def test_collect_sources_does_not_schedule_mcp_process_volume_snapshot(
 def test_run_cycle_posts_independent_bounded_metric_and_log_payloads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_collect(limit: int, *, include_volume: bool) -> dict[str, dict[str, Any]]:
+    async def fake_collect(
+        limit: int, *, include_volume: bool, **_: Any
+    ) -> dict[str, dict[str, Any]]:
         assert limit == 50
         assert include_volume is True
         return _snapshots()
@@ -269,7 +279,9 @@ def test_run_cycle_posts_independent_bounded_metric_and_log_payloads(
 def test_one_signal_failure_does_not_cancel_the_other(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_collect(limit: int, *, include_volume: bool) -> dict[str, dict[str, Any]]:
+    async def fake_collect(
+        limit: int, *, include_volume: bool, **_: Any
+    ) -> dict[str, dict[str, Any]]:
         return {"filesystem": {"root": {"status": "ok"}}}
 
     calls: list[str] = []
@@ -341,3 +353,61 @@ def test_pod_readiness_says_when_it_could_not_name_or_list_every_pod() -> None:
     assert summary["not_ready_truncated"] is True
     assert summary["pods_truncated"] is True
     assert summary["errors"] == ["api"]
+
+
+def test_watermarks_keep_a_spike_that_an_export_tick_would_miss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    readings = iter([100, 900, 40, 120, 130])
+    monkeypatch.setattr(
+        exporter.server, "network_gauges", lambda: {"conntrack_entries": next(readings)}
+    )
+    marks = exporter.Watermarks()
+    for _ in range(3):
+        marks.sample()
+
+    first = marks.drain()
+    second = marks.drain()
+
+    assert first["current"] == {"conntrack_entries": 120}
+    assert first["max"] == {"conntrack_entries": 900}
+    assert first["min"] == {"conntrack_entries": 40}
+    assert second["max"] == second["min"] == {"conntrack_entries": 130}
+
+
+def test_network_points_export_counters_as_sums_and_skip_unread_columns() -> None:
+    snapshot = {
+        "conntrack": {"max": 1000, "totals": {"insert_failed": 3, "drop": 1}},
+        "gauges": {
+            "current": {"conntrack_entries": 10, "tcp_time_wait": 5},
+            "max": {"conntrack_entries": 90, "tcp_time_wait": 8},
+            "min": {"conntrack_entries": 2, "tcp_time_wait": 1},
+        },
+        "interfaces": {"flannel.1": {"errin": 0, "errout": 0, "dropin": 0, "dropout": 6}},
+    }
+
+    points = exporter.metric_points({"network": snapshot}, cycle_duration_seconds=1.0)
+
+    by_key = {(p.name, tuple(sorted(p.attributes.items()))): p for p in points}
+    failed = by_key["node_stats.linux.conntrack.errors", (("kind", "insert_failed"),)]
+    assert (failed.value, failed.kind) == (3, "sum")
+    assert ("node_stats.linux.conntrack.errors", (("kind", "early_drop"),)) not in by_key
+    assert by_key["node_stats.linux.conntrack.entries.max", ()].value == 90
+    assert by_key["node_stats.linux.conntrack.entries.min", ()].value == 2
+    assert by_key["node_stats.linux.tcp.sockets.max", (("state", "time_wait"),)].value == 8
+    dropout = (("direction", "out"), ("interface", "flannel.1"), ("kind", "drop"))
+    assert by_key["node_stats.linux.network.errors", dropout].value == 6
+
+
+def test_network_gauges_leave_out_what_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(exporter.server, "ROOTFS", str(tmp_path))
+    assert exporter.server.network_gauges() == {}
+    (tmp_path / "proc/net").mkdir(parents=True)
+    (tmp_path / "proc/net/sockstat").write_text("TCP: inuse 4 orphan 1 tw 7 alloc 9 mem 2\n")
+    assert exporter.server.network_gauges() == {
+        "tcp_inuse": 4,
+        "tcp_time_wait": 7,
+        "tcp_orphan": 1,
+    }

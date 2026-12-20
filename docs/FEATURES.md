@@ -40,7 +40,8 @@ Ten tools declare `ui://` views that a host speaking MCP Apps renders: disk, mem
 A same-image `node-stats-exporter` sidecar runs independently of the MCP
 process, on fast and slow cadences, emitting stable metric dimensions and
 bounded structured logs over independent signals. A pod that is not ready is
-exported by name, so a stuck pod can be alerted on directly. See
+exported by name, so a stuck pod can be alerted on directly. Network counters
+and gauge high-water marks are exported, so a past incident can be read. See
 [OTLP export](otlp-export.md).
 
 ## Not-Ready alerting
