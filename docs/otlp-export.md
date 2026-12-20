@@ -14,6 +14,7 @@
 - `NODE_STATS_OTLP_ENDPOINT` - collector base URL or OTLP signal URL. The exporter normalizes it to `/v1/metrics` and `/v1/logs`.
 - `NODE_STATS_EXPORT_INTERVAL_SECONDS` (default 60, bounded 15 to 3600).
 - `NODE_STATS_EXPORT_VOLUME_INTERVAL_SECONDS` (default 900, bounded to at least the fast interval and at most 86400).
+- `NODE_STATS_EXPORT_SAMPLE_INTERVAL_SECONDS` (default 5, bounded 1 to 60) - how often the conntrack and TCP gauges are read for their high and low.
 - `NODE_STATS_EXPORT_LIMIT` (default 50, bounded 1 to 100) - shared source result limit.
 - `NODE_STATS_EXPORT_MAX_LOG_BYTES` (default 262144, bounded 2048 to 1048576 and never above the payload cap).
 - `NODE_STATS_EXPORT_MAX_PAYLOAD_BYTES` (default 1048576, bounded 65536 to 4194304) - independent cap for each metrics or logs request.

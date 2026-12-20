@@ -46,6 +46,38 @@ class ExportConfig:
     max_metric_points: int
     timeout_seconds: float
     health_port: int | None = None
+    sample_interval_seconds: int = 5
+
+
+class Watermarks:
+    """The high and low of each network gauge since the last export.
+
+    An export every minute reads a table that fills and drains in seconds as
+    quiet. Only scalars are kept, so memory does not grow between exports.
+    """
+
+    def __init__(self) -> None:
+        self._high: dict[str, int] = {}
+        self._low: dict[str, int] = {}
+
+    def sample(self) -> dict[str, int]:
+        current = server.network_gauges()
+        for name, value in current.items():
+            self._high[name] = max(value, self._high.get(name, value))
+            self._low[name] = min(value, self._low.get(name, value))
+        return current
+
+    def drain(self) -> dict[str, dict[str, int]]:
+        """Sample once more, hand back the window, and start the next one."""
+        current = self.sample()
+        window = {"current": current, "max": self._high, "min": self._low}
+        self._high, self._low = {}, {}
+        return window
+
+    async def run(self, interval_seconds: int) -> None:
+        while True:
+            self.sample()
+            await asyncio.sleep(interval_seconds)
 
 
 @dataclass(frozen=True)
@@ -146,6 +178,7 @@ def load_config(*, require_endpoint: bool = True) -> ExportConfig:
         ),
         timeout_seconds=_bounded_float("NODE_STATS_OTLP_TIMEOUT_SECONDS", 5.0, 1.0, 30.0),
         health_port=_health_port(),
+        sample_interval_seconds=_bounded_int("NODE_STATS_EXPORT_SAMPLE_INTERVAL_SECONDS", 5, 1, 60),
     )
 
 
@@ -209,17 +242,31 @@ def pod_readiness(listing: Mapping[str, Any], limit: int) -> dict[str, Any]:
     }
 
 
+def _collect_network(window: Mapping[str, Any]) -> dict[str, Any]:
+    conntrack = server.get_conntrack()
+    return {
+        "conntrack": conntrack,
+        "gauges": window,
+        "interfaces": server.get_network_info()["per_interface"],
+        "errors": list(conntrack.get("notes") or []),
+    }
+
+
 def _collect_pod_readiness(limit: int) -> dict[str, Any]:
     # The listing is read at its own maximum: the export limit bounds named pods only.
     return pod_readiness(server.get_k3s_pods(limit=500), limit)
 
 
-async def collect_sources(limit: int, *, include_volume: bool) -> dict[str, dict[str, Any]]:
+async def collect_sources(
+    limit: int, *, include_volume: bool, watermarks: Watermarks | None = None
+) -> dict[str, dict[str, Any]]:
     """Collect independent bounded sources concurrently and preserve partial results."""
     collectors: list[tuple[str, Awaitable[dict[str, Any]]]] = [
         ("contention", asyncio.to_thread(server.get_node_pressure_stalls, limit)),
         ("kubelet", server.get_k3s_resource_usage(limit)),
         ("pods", asyncio.to_thread(_collect_pod_readiness, limit)),
+        # Drained here, on the loop the sampler runs on, so the two never race.
+        ("network", asyncio.to_thread(_collect_network, (watermarks or Watermarks()).drain())),
         ("health", server.get_k3s_node_health(limit, 24)),
         ("scheduled_work", server.get_k3s_scheduled_work(limit)),
         ("freshness", asyncio.to_thread(server.get_configured_freshness)),
@@ -538,6 +585,46 @@ def _pod_readiness_points(points: list[MetricPoint], snapshot: Mapping[str, Any]
             _point(points, name, pod.get(key), attributes=attributes)
 
 
+def _network_points(points: list[MetricPoint], snapshot: Mapping[str, Any]) -> None:
+    conntrack = _mapping(snapshot.get("conntrack"))
+    _point(points, "node_stats.linux.conntrack.limit", conntrack.get("max"))
+    totals = _mapping(conntrack.get("totals"))
+    for kind in ("insert_failed", "drop", "early_drop"):
+        _point(
+            points,
+            "node_stats.linux.conntrack.errors",
+            totals.get(kind),
+            attributes={"kind": kind},
+            kind="sum",
+        )
+    gauges = _mapping(snapshot.get("gauges"))
+    for window, suffix in (("current", ""), ("max", ".max"), ("min", ".min")):
+        for name, value in sorted(_mapping(gauges.get(window)).items()):
+            if name == "conntrack_entries":
+                _point(points, f"node_stats.linux.conntrack.entries{suffix}", value)
+            elif window != "min":
+                _point(
+                    points,
+                    f"node_stats.linux.tcp.sockets{suffix}",
+                    value,
+                    attributes={"state": str(name).removeprefix("tcp_")},
+                )
+    for interface, counters in sorted(_mapping(snapshot.get("interfaces")).items()):
+        for field, direction, kind in (
+            ("errin", "in", "error"),
+            ("errout", "out", "error"),
+            ("dropin", "in", "drop"),
+            ("dropout", "out", "drop"),
+        ):
+            _point(
+                points,
+                "node_stats.linux.network.errors",
+                _mapping(counters).get(field),
+                attributes={"interface": str(interface), "direction": direction, "kind": kind},
+                kind="sum",
+            )
+
+
 def _scheduled_work_points(points: list[MetricPoint], snapshot: Mapping[str, Any]) -> None:
     job_rollups: dict[str, Counter[str]] = defaultdict(Counter)
     for job in _items(snapshot.get("jobs")):
@@ -796,6 +883,9 @@ def metric_points(
     pods = snapshots.get("pods")
     if pods is not None:
         _pod_readiness_points(points, pods)
+    network = snapshots.get("network")
+    if network is not None:
+        _network_points(points, network)
     health = snapshots.get("health")
     if health is not None:
         _health_points(points, health)
@@ -930,10 +1020,13 @@ async def run_cycle(
     post: PostJson = post_json,
     watch: NotReadyWatch | None = None,
     heartbeat: Heartbeat | None = None,
+    watermarks: Watermarks | None = None,
 ) -> CycleResult:
     """Run one collection and independently export its metrics and source logs."""
     started = time.monotonic()
-    snapshots = await collect_sources(config.limit, include_volume=include_volume)
+    snapshots = await collect_sources(
+        config.limit, include_volume=include_volume, watermarks=watermarks
+    )
     duration = time.monotonic() - started
     filesystem = snapshots.get("filesystem")
     if heartbeat is not None and filesystem is not None and "collection_error" not in filesystem:
@@ -1057,6 +1150,11 @@ async def run_exporter(
     if watch is None and not dry_run:
         off = {"event": "node_stats_not_ready_alerting", "status": "off", "why": "no alert DSN"}
         print(json.dumps(off), file=sys.stderr, flush=True)
+    watermarks = Watermarks()
+    # Held for the life of the loop: asyncio keeps only a weak reference to a task.
+    sampler = None
+    if not (once or dry_run):
+        sampler = asyncio.create_task(watermarks.run(config.sample_interval_seconds))
     while True:
         cycle_started = time.monotonic()
         include_volume = (
@@ -1070,7 +1168,10 @@ async def run_exporter(
             post=post,
             watch=watch,
             heartbeat=heartbeat,
+            watermarks=watermarks,
         )
+        if sampler is not None and sampler.done():
+            sampler.result()
         if include_volume:
             last_volume_at = cycle_started
         _report(result, dry_run=dry_run)

@@ -23,6 +23,10 @@ A container's resolver differs from its host's, and that difference is usually t
 
 When the pod read cannot be satisfied, the note says which reason: no such pod, not on this node, or found but unreadable. An empty result that could mean any of the three is the failure this avoids.
 
+## History
+
+The tools answer about now. The [exporter](otlp-export.md) keeps the history: counters as cumulative sums, so movement survives any interval, and the conntrack and TCP gauges with the high (and for conntrack the low) they reached between exports.
+
 ## Counters and gauges are different readings
 
 This is the distinction the whole surface turns on, and getting it wrong is how a clean reading becomes false evidence.

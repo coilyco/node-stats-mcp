@@ -219,7 +219,7 @@ def test_the_condition_message_is_bounded() -> None:
 def test_the_run_cycle_alerts_before_it_posts_so_a_dead_collector_cannot_silence_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def collect(_limit: int, *, include_volume: bool) -> dict[str, dict[str, Any]]:
+    async def collect(_limit: int, *, include_volume: bool, **_: Any) -> dict[str, dict[str, Any]]:
         return {"conditions": _snapshot(_item("stuck", age=2 * GRACE))}
 
     monkeypatch.setattr(exporter, "collect_sources", collect)
@@ -245,7 +245,7 @@ def test_the_run_cycle_alerts_before_it_posts_so_a_dead_collector_cannot_silence
 def test_a_failed_conditions_collection_leaves_the_watch_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def collect(_limit: int, *, include_volume: bool) -> dict[str, dict[str, Any]]:
+    async def collect(_limit: int, *, include_volume: bool, **_: Any) -> dict[str, dict[str, Any]]:
         return {"conditions": {"collection_error": "boom", "errors": ["boom"]}}
 
     monkeypatch.setattr(exporter, "collect_sources", collect)

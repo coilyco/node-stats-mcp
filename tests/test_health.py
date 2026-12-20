@@ -52,7 +52,7 @@ def _config(**overrides: Any) -> exporter.ExportConfig:
 
 
 def _collect(filesystem: dict[str, Any] | None) -> Any:
-    async def fake(limit: int, *, include_volume: bool) -> dict[str, dict[str, Any]]:
+    async def fake(limit: int, *, include_volume: bool, **_: Any) -> dict[str, dict[str, Any]]:
         return {} if filesystem is None else {"filesystem": filesystem}
 
     return fake

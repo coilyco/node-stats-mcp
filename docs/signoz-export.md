@@ -22,6 +22,7 @@ The exporter sends independent OTLP requests to `/v1/metrics` and `/v1/logs`.
 Metrics provide low-cardinality operational series:
 
 - PSI, VM, and block-I/O series by stable resource, counter, or device.
+- Conntrack entries with their high and low since the last export, the table limit, `insert_failed`, `drop`, and `early_drop` counters, TCP socket gauges with their high, and error and drop counters per non-virtual interface.
 - Kubelet node gauges and pod usage aggregated by namespace.
 - Node conditions and event counts by event type and reason.
 - Unready pod and container restart counts by namespace, plus ready, desired, and restart gauges for each pod that is not ready. A `Succeeded` pod is not unready.
