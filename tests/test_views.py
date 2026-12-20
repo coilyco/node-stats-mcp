@@ -2,8 +2,8 @@
 
 The tests drive tools/list, resources/list, resources/read and tools/call the way
 a host does, so they assert the protocol surface and not the Python attributes.
-The View's own behavior is not covered here: it needs a browser, and the proof of
-it is a render in the ext-apps reference host (docs/mcp-apps-views.md).
+The served page is also parsed as HTML. No test runs the View's script, so what it
+draws and how it talks to the host are unguarded (docs/mcp-apps-views.md).
 """
 
 from __future__ import annotations
@@ -12,8 +12,10 @@ import asyncio
 import importlib
 import inspect
 import json
+import re
 from collections import namedtuple
 from collections.abc import Awaitable, Callable
+from html.parser import HTMLParser
 from types import ModuleType
 from typing import Any
 
@@ -51,6 +53,58 @@ def _declared(server: ModuleType) -> dict[str, str]:
         return {t.name: _ui_uri(t) for t in (await client.list_tools()).tools}
 
     return {name: uri for name, uri in _with_client(server, body).items() if uri}
+
+
+def _pages(server: ModuleType) -> dict[str, str]:
+    """View kind -> the page a host receives for it from resources/read."""
+    uris = sorted(_declared(server).values())
+
+    async def body(client: ClientSession) -> dict[str, str]:
+        out = {}
+        for uri in uris:
+            (content,) = (await client.read_resource(AnyUrl(uri))).contents
+            assert isinstance(content, TextResourceContents)
+            out[uri.rsplit("/", 1)[1]] = content.text
+        return out
+
+    return _with_client(server, body)
+
+
+class _Page(HTMLParser):
+    """Every element with its attributes and own text. Script bodies stay raw text."""
+
+    VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta"})
+
+    def __init__(self, html: str) -> None:
+        super().__init__()
+        self.elements: list[tuple[str, dict[str, str | None], list[str]]] = []
+        self._open: list[tuple[str, list[str]]] = []
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        text: list[str] = []
+        self.elements.append((tag, dict(attrs), text))
+        if tag not in self.VOID:
+            self._open.append((tag, text))
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._open and self._open[-1][0] == tag:
+            self._open.pop()
+
+    def handle_data(self, data: str) -> None:
+        if self._open:
+            self._open[-1][1].append(data)
+
+    def tags(self, name: str) -> list[tuple[dict[str, str | None], str]]:
+        return [(attrs, "".join(text)) for tag, attrs, text in self.elements if tag == name]
+
+
+def _baked_config(script: str) -> dict[str, Any]:
+    match = re.search(r"^const CONFIG = (.*);$", script, re.MULTILINE)
+    assert match, "the script declares no CONFIG"
+    config: dict[str, Any] = json.loads(match.group(1))
+    return config
 
 
 def test_every_view_tool_declares_its_view_and_no_other_tool_does(
@@ -101,54 +155,83 @@ def test_view_carries_the_servers_own_thresholds_not_a_copy_of_them(
 ) -> None:
     server = _load(monkeypatch)
 
-    async def body(client: ClientSession) -> str:
-        (content,) = (await client.read_resource(AnyUrl("ui://node-stats/disk"))).contents
-        assert isinstance(content, TextResourceContents)
-        return content.text
+    ((_, script),) = _Page(_pages(server)["disk"]).tags("script")
+    config = _baked_config(script)
 
-    html = _with_client(server, body)
-
-    assert '"kind": "disk"' in html
-    assert '"warnPercent": 70.0' in html
-    assert '"criticalPercent": 90.0' in html
+    assert config["kind"] == "disk"
+    assert config["warnPercent"] == 70.0
+    assert config["criticalPercent"] == 90.0
 
 
 def test_each_view_names_its_own_kind_and_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     """One shell serves every view, so the baked-in config is all that tells them apart."""
     server = _load(monkeypatch)
     declared = _declared(server)
+    pages = _pages(server)
 
-    async def body(client: ClientSession) -> dict[str, str]:
-        out = {}
-        for tool, uri in declared.items():
-            (content,) = (await client.read_resource(AnyUrl(uri))).contents
-            assert isinstance(content, TextResourceContents)
-            out[tool] = content.text
-        return out
+    for tool, uri in declared.items():
+        kind = uri.rsplit("/", 1)[1]
+        ((_, script),) = _Page(pages[kind]).tags("script")
+        config = _baked_config(script)
+        assert (config["kind"], config["tool"]) == (kind, tool)
 
-    for tool, html in _with_client(server, body).items():
-        kind = declared[tool].rsplit("/", 1)[1]
-        assert f'"kind": "{kind}"' in html
-        assert f'"tool": "{tool}"' in html
+
+def test_every_declared_view_has_a_renderer_and_no_renderer_is_orphaned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from node_stats_mcp import views
+
+    server = _load(monkeypatch)
+
+    ((_, script),) = _Page(_pages(server)["disk"]).tags("script")
+    table = re.search(r"^const VIEWS = \{$(.*?)^\};$", script, re.MULTILINE | re.DOTALL)
+    assert table, "the script declares no VIEWS table"
+    entries = re.findall(r'^\s*"?([\w-]+)"?: \[', table.group(1), re.MULTILINE)
+
+    assert sorted(entries) == sorted(views.TOOL_KINDS.values())
+
+
+def test_view_opens_waiting_with_nothing_drawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What a host shows before the tool result arrives."""
+    server = _load(monkeypatch)
+
+    for kind, html in _pages(server).items():
+        page = _Page(html)
+        ((status, status_text),) = [p for p in page.tags("p") if p[0].get("id") == "status"]
+        assert status.get("role") == "status", kind
+        assert "hidden" not in status, kind
+        assert status_text == "Waiting for the tool result.", kind
+        ((view, drawn),) = page.tags("main")
+        assert view.get("id") == "view" and "hidden" in view, kind
+        assert drawn == "", kind
 
 
 def test_view_asks_the_network_for_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """The spec's default CSP is connect-src 'none' and no external scripts or styles."""
     server = _load(monkeypatch)
-    uris = sorted(_declared(server).values())
 
-    async def body(client: ClientSession) -> list[str]:
-        out = []
-        for uri in uris:
-            (content,) = (await client.read_resource(AnyUrl(uri))).contents
-            assert isinstance(content, TextResourceContents)
-            out.append(content.text)
-        return out
-
-    for html in _with_client(server, body):
+    for html in _pages(server).values():
         assert "http://" not in html
         assert "https://" not in html
         assert "@import" not in html
+        assert "url(" not in "".join(css for _, css in _Page(html).tags("style"))
+        for tag, attrs, _ in _Page(html).elements:
+            assert tag != "link"
+            assert not {"src", "srcset", "href", "action", "data"} & set(attrs), (tag, attrs)
+
+
+def test_a_baked_value_cannot_break_out_of_the_script_block() -> None:
+    from node_stats_mcp import views
+
+    hostile = "</script><img src=x>"
+
+    page = _Page(
+        views.render(views.DISK_URI, warn_percent=hostile, critical_percent=90.0)  # type: ignore[arg-type]
+    )
+
+    assert page.tags("img") == []
+    ((_, script),) = page.tags("script")
+    assert _baked_config(script)["warnPercent"] == hostile
 
 
 def test_text_result_is_unchanged_and_is_what_the_view_reads(
