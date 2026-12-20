@@ -203,6 +203,27 @@ def test_tail_refuses_what_head_refuses(monkeypatch: pytest.MonkeyPatch, tmp_pat
             reader("ok/pipe")
 
 
+def test_a_tool_call_logs_its_name_at_both_ends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "f.txt").write_text("payload")
+    server = _load(monkeypatch, str(tmp_path), "/")
+    caplog.set_level("INFO", logger="node_stats_mcp.tools")
+
+    asyncio.run(server.mcp.call_tool("read_text_tail", {"path": "f.txt", "max_bytes": 3}))
+    with pytest.raises(Exception, match=r"not a regular file|directory"):
+        asyncio.run(server.mcp.call_tool("read_text_head", {"path": "."}))
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "node_stats_mcp.tools"]
+    assert [line.split(" rss_mb=")[0].split(" seconds=")[0] for line in lines] == [
+        "tool start name=read_text_tail",
+        "tool end name=read_text_tail",
+        "tool start name=read_text_head",
+        "tool end name=read_text_head",
+    ]
+    assert all(int(line.rsplit("rss_mb=", 1)[1]) > 0 for line in lines)
+
+
 def test_filesystem_pressure_shape(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     server = _load(monkeypatch, str(tmp_path), "")
     got = server.get_filesystem_pressure()["root"]

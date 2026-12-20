@@ -9,7 +9,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import functools
+import inspect
 import json
+import logging
 import os
 import re
 import socket
@@ -18,7 +21,8 @@ import stat
 import tempfile
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -3854,6 +3858,50 @@ def read_text_tail(path: str, max_bytes: int = _MAX_READ_BYTES) -> dict[str, Any
     return _read_window(path, max_bytes, from_end=True)
 
 
+_tool_log = logging.getLogger("node_stats_mcp.tools")
+
+
+def _rss_mb() -> int:
+    """This process's resident memory, or -1 where procfs cannot say."""
+    try:
+        pages = int(Path("/proc/self/statm").read_text().split()[1])
+    except (OSError, IndexError, ValueError):
+        return -1
+    return pages * os.sysconf("SC_PAGE_SIZE") // (1024 * 1024)
+
+
+def _logged(tool: Callable[..., Any]) -> Callable[..., Any]:
+    """Log both ends of a call, so a kill mid-walk leaves a start naming its tool."""
+    name = tool.__name__
+
+    @contextmanager
+    def span() -> Iterator[None]:
+        _tool_log.info("tool start name=%s rss_mb=%d", name, _rss_mb())
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            seconds = time.monotonic() - started
+            _tool_log.info("tool end name=%s seconds=%.1f rss_mb=%d", name, seconds, _rss_mb())
+
+    # The SDK awaits a tool only if the callable it was handed is a coroutine function.
+    if inspect.iscoroutinefunction(tool):
+
+        @functools.wraps(tool)
+        async def call_async(*args: Any, **kwargs: Any) -> Any:
+            with span():
+                return await tool(*args, **kwargs)
+
+        return call_async
+
+    @functools.wraps(tool)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        with span():
+            return tool(*args, **kwargs)
+
+    return call
+
+
 # Register without rebinding the name, so the plain callables stay directly
 # invocable: the SDK's decorator return type has varied across versions.
 for _tool in (
@@ -3892,7 +3940,7 @@ for _tool in (
     read_text_head,
     read_text_tail,
 ):
-    mcp.tool(meta=views.tool_meta(_tool.__name__))(_tool)
+    mcp.tool(meta=views.tool_meta(_tool.__name__))(_logged(_tool))
 
 
 def _view_page(kind: str) -> Callable[[], str]:
