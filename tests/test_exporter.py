@@ -411,3 +411,14 @@ def test_network_gauges_leave_out_what_cannot_be_read(
         "tcp_time_wait": 7,
         "tcp_orphan": 1,
     }
+
+
+def test_cycle_line_reports_resident_memory(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A slow climb (COI-1672) has to be readable from the exporter's own log."""
+    monkeypatch.setattr(exporter.server, "_rss_mb", lambda: 42)
+
+    exporter._report(exporter.CycleResult(0, 0, 0, 0, 0, False, 0.0, 200, 200, ()), dry_run=False)
+
+    assert json.loads(capsys.readouterr().err)["rss_mb"] == 42

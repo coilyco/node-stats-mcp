@@ -1113,6 +1113,7 @@ def _report(result: CycleResult, *, dry_run: bool) -> None:
         "logs_status": result.logs_status,
         "errors": result.errors,
         "not_ready_events": result.not_ready_events,
+        "rss_mb": server._rss_mb(),
     }
     print(
         json.dumps(payload, separators=(",", ":")),
