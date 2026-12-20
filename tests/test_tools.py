@@ -2690,3 +2690,17 @@ def test_a_snapshot_reports_a_few_excluded_mounts_and_counts_them_all(
 
     assert len(got["excluded_mounts"]) == 20
     assert got["excluded_mount_count"] == 588
+
+
+@pytest.mark.parametrize(
+    ("configured", "served"), [("", None), ("Asks about box-a.", "Asks about box-a.")]
+)
+def test_initialize_serves_the_configured_instructions(
+    monkeypatch: pytest.MonkeyPatch, configured: str, served: str | None
+) -> None:
+    monkeypatch.setenv("NODE_STATS_INSTRUCTIONS", configured)
+    server = _load(monkeypatch, "/", "")
+
+    options = server.mcp._mcp_server.create_initialization_options()
+
+    assert options.instructions == served

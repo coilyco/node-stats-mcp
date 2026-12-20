@@ -7,6 +7,7 @@ Every setting is an environment variable. Scan budgets are in
 ## Core
 
 - `PORT` (default 8080), `HOST` (default 0.0.0.0).
+- `NODE_STATS_INSTRUCTIONS` (default unset) - the server instructions returned on `initialize`, which a client reads to decide when to call this server.
 - `ROOTFS` (default `/`) - where the host root is mounted in the pod (`/host` in the deploy).
 - `NODE_STATS_READABLE_ROOTS` - colon-separated read allowlist, interpreted inside `ROOTFS`.
 - `NODE_STATS_MAX_READ_BYTES` (default 65536).

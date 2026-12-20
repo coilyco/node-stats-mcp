@@ -174,6 +174,8 @@ _VMSTAT_KEYS = (
 
 mcp = FastMCP(
     "node-stats",
+    # What a client's router reads to pick this server, so it names the operator's hosts.
+    instructions=os.environ.get("NODE_STATS_INSTRUCTIONS", "").strip() or None,
     host=os.environ.get("HOST", "0.0.0.0"),
     port=int(os.environ.get("PORT", "8080")),
 )
