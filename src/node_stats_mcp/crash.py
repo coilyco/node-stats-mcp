@@ -68,7 +68,7 @@ def _strip_trace(event: Event, _hint: dict[str, Any]) -> Event:
 
     Only MCP spans are kept, since an HTTP client span names a Kubernetes API path.
     """
-    data = dict(event)
+    data: dict[str, Any] = dict(event)
     for key in ("breadcrumbs", "extra"):
         data.pop(key, None)
     request = data.get("request")
