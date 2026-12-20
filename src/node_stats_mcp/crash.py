@@ -1,8 +1,8 @@
-"""Crash reporting to Sentry, beside SigNoz: crashes only, fully annotated.
+"""Sentry reporting: fully annotated crashes, plus request traces.
 
-Handled errors stay in SigNoz to keep inside Sentry's free quota
-(teable:coilyco/deploy#8347). Every integration stays on to annotate a crash,
-and the scrubber takes the keys that hold process and host data.
+Handled errors stay out of Sentry (teable:coilyco/deploy#8347). Every integration
+stays on to annotate a crash, and the scrubber takes the keys that hold process
+and host data. A trace is cut down further, to timing (COI-2912).
 """
 
 from __future__ import annotations
@@ -10,7 +10,6 @@ from __future__ import annotations
 import logging
 import os
 import socket
-import time
 from typing import TYPE_CHECKING, Any
 
 import sentry_sdk
@@ -23,7 +22,12 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-SENTRY_EVENTS_PER_MINUTE = 20
+TRACES_SAMPLE_RATE_ENV = "NODE_STATS_SENTRY_TRACES_SAMPLE_RATE"
+DEFAULT_TRACES_SAMPLE_RATE = 0.1
+
+# The MCP integration copies every tool argument here, host paths and pod names
+# included, whether or not PII is on.
+_ARGUMENT_PREFIX = "mcp.request.argument."
 
 # Frame locals and request bodies stay on to annotate a crash. These keys hold
 # process command lines and environments, which can carry secrets.
@@ -39,7 +43,6 @@ USER_DATA_KEYS = [
 ]
 _initialized = False
 _active = False
-_window: list[float] = []
 
 
 def node_name() -> str:
@@ -47,23 +50,43 @@ def node_name() -> str:
     return os.environ.get("NODE_STATS_K3S_NODE_NAME", "").strip() or socket.gethostname()
 
 
-def _within_budget(now: float) -> bool:
-    """Cap events per process so one crash loop cannot spend the monthly quota."""
-    cutoff = now - 60.0
-    while _window and _window[0] < cutoff:
-        _window.pop(0)
-    if len(_window) >= SENTRY_EVENTS_PER_MINUTE:
-        return False
-    _window.append(now)
-    return True
+def traces_sample_rate() -> float:
+    """The share of requests traced. A value outside 0 to 1 falls back to the default."""
+    raw = os.environ.get(TRACES_SAMPLE_RATE_ENV, "").strip()
+    try:
+        rate = float(raw) if raw else DEFAULT_TRACES_SAMPLE_RATE
+    except ValueError:
+        rate = -1.0
+    if not 0.0 <= rate <= 1.0:
+        _log.warning("%s is not a number from 0 to 1; using the default", TRACES_SAMPLE_RATE_ENV)
+        return DEFAULT_TRACES_SAMPLE_RATE
+    return rate
 
 
-def _before_send(event: Event, _hint: dict[str, Any]) -> Event | None:
-    return event if _within_budget(time.monotonic()) else None
+def _strip_trace(event: Event, _hint: dict[str, Any]) -> Event:
+    """Drop what a transaction carries beyond timing: argv, log lines, bodies, paths.
+
+    Only MCP spans are kept, since an HTTP client span names a Kubernetes API path.
+    """
+    data = dict(event)
+    for key in ("breadcrumbs", "extra"):
+        data.pop(key, None)
+    request = data.get("request")
+    if isinstance(request, dict):
+        data["request"] = {key: request[key] for key in ("method", "url") if key in request}
+    spans = []
+    for span in data.get("spans") or []:
+        if not str(span.get("op", "")).startswith("mcp."):
+            continue
+        attributes = span.get("data") or {}
+        kept = {k: v for k, v in attributes.items() if not k.startswith(_ARGUMENT_PREFIX)}
+        spans.append({**span, "data": kept})
+    data["spans"] = spans
+    return data  # type: ignore[return-value]
 
 
 def init_crash_reporting(component: str) -> bool:
-    """Send unhandled exceptions to Sentry once, when SENTRY_DSN is set."""
+    """Send unhandled exceptions and request traces once, when SENTRY_DSN is set."""
     global _active, _initialized
     if _initialized:
         return _active
@@ -74,9 +97,11 @@ def init_crash_reporting(component: str) -> bool:
     try:
         sentry_sdk.init(
             dsn=dsn,
-            traces_sample_rate=0.0,
+            traces_sample_rate=traces_sample_rate(),
+            before_send_transaction=_strip_trace,
+            # No sentry-trace headers on calls to the Kubernetes API or a collector.
+            trace_propagation_targets=[],
             environment=os.environ.get("OTEL_DEPLOYMENT_ENVIRONMENT", "homelab"),
-            before_send=_before_send,
             send_default_pii=False,
             event_scrubber=EventScrubber(
                 denylist=DEFAULT_DENYLIST + USER_DATA_KEYS, recursive=True

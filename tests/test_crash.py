@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
 import pytest
 import sentry_sdk
+from mcp.server.fastmcp import FastMCP
 from sentry_sdk.transport import Transport
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
@@ -24,17 +26,20 @@ class _Capture(Transport):
     def __init__(self) -> None:
         super().__init__()
         self.events: list[Any] = []
+        self.transactions: list[Any] = []
 
     def capture_envelope(self, envelope: Any) -> None:
         event = envelope.get_event()
         if event is not None:
             self.events.append(event)
+        transaction = envelope.get_transaction_event()
+        if transaction is not None:
+            self.transactions.append(transaction)
 
 
 def _reset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(crash, "_initialized", False)
     monkeypatch.setattr(crash, "_active", False)
-    monkeypatch.setattr(crash, "_window", [])
 
 
 @pytest.fixture
@@ -104,12 +109,69 @@ def test_the_mcp_integration_annotates_with_pii_off(captured: Any) -> None:
     assert client.options["send_default_pii"] is False
 
 
-def test_budget_caps_events_per_process_minute(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(crash, "_window", [])
-    allowed = [crash._within_budget(100.0) for _ in range(crash.SENTRY_EVENTS_PER_MINUTE + 1)]
-    assert allowed.count(True) == crash.SENTRY_EVENTS_PER_MINUTE
-    assert allowed[-1] is False
-    assert crash._within_budget(161.0) is True
+def test_every_crash_is_sent_with_no_per_minute_cap(captured: Any) -> None:
+    crash.init_crash_reporting("mcp_server")
+    client = TestClient(_app(), raise_server_exceptions=False)
+    for _ in range(60):
+        client.get("/crash")
+    sentry_sdk.flush()
+    assert len(captured.events) == 60
+
+
+def test_a_traced_mcp_request_carries_no_arguments_argv_or_logs(
+    captured: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(crash.TRACES_SAMPLE_RATE_ENV, "1.0")
+    monkeypatch.setattr("sys.argv", ["node-stats-mcp", "--secret-argv-marker"])
+    crash.init_crash_reporting("mcp_server")
+    server = FastMCP("traced", stateless_http=True, json_response=True)
+
+    @server.tool()
+    def stat_path(path: str) -> str:
+        logging.getLogger("node_stats_mcp.test").warning("log-line-marker")
+        return "ok"
+
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "stat_path", "arguments": {"path": "/var/log/path-marker"}},
+    }
+    headers = {"Accept": "application/json, text/event-stream"}
+    with TestClient(server.streamable_http_app(), base_url="http://127.0.0.1:8000") as client:
+        assert client.post("/mcp", json=call, headers=headers).status_code == 200
+    sentry_sdk.flush()
+
+    (trace,) = captured.transactions
+    assert trace["tags"]["node"] == "node-b"
+    spans = [span for span in trace["spans"] if span["op"] == "mcp.server"]
+    assert spans[0]["data"]["mcp.tool.name"] == "stat_path"
+    sent = json.dumps(trace, default=str)
+    for marker in ("path-marker", "argv-marker", "log-line-marker"):
+        assert marker not in sent
+
+
+def test_a_trace_keeps_only_mcp_spans() -> None:
+    event: Any = {
+        "spans": [
+            {"op": "http.client", "description": "GET https://k3s/api/v1/namespaces/x/pods"},
+            {"op": "mcp.server", "data": {"mcp.request.argument.pod": "p", "mcp.tool.name": "t"}},
+        ],
+        "request": {"method": "POST", "url": "http://n/mcp", "data": {"a": 1}, "headers": {}},
+    }
+
+    stripped: Any = crash._strip_trace(event, {})
+
+    assert stripped["spans"] == [{"op": "mcp.server", "data": {"mcp.tool.name": "t"}}]
+    assert stripped["request"] == {"method": "POST", "url": "http://n/mcp"}
+
+
+@pytest.mark.parametrize(("raw", "rate"), [("", 0.1), ("0", 0.0), ("2", 0.1), ("x", 0.1)])
+def test_the_trace_rate_stays_between_zero_and_one(
+    raw: str, rate: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(crash.TRACES_SAMPLE_RATE_ENV, raw)
+    assert crash.traces_sample_rate() == rate
 
 
 def test_init_failure_logs_the_class_and_never_the_dsn(
