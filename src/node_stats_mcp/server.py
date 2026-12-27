@@ -285,17 +285,14 @@ def _load_kubeconfig_transport() -> _K8sTransport | None:
         ssl_context.load_verify_locations(cafile=str(_host_path(ca_file)))
 
     if client_cert_data and client_key_data:
-        cert_file = tempfile.NamedTemporaryFile(prefix="node-stats-k8s-cert-", delete=False)
-        key_file = tempfile.NamedTemporaryFile(prefix="node-stats-k8s-key-", delete=False)
-        try:
-            cert_file.write(base64.b64decode(client_cert_data))
-            cert_file.flush()
-            key_file.write(base64.b64decode(client_key_data))
-            key_file.flush()
-        finally:
-            cert_file.close()
-            key_file.close()
-        ssl_context.load_cert_chain(certfile=cert_file.name, keyfile=key_file.name)
+        # load_cert_chain reads both files first, so the directory can go at once.
+        # A kept file per call grew the container's disk by about 2.8 KB each (COI-1672).
+        with tempfile.TemporaryDirectory(prefix="node-stats-k8s-") as scratch:
+            cert_path = Path(scratch) / "cert.pem"
+            key_path = Path(scratch) / "key.pem"
+            cert_path.write_bytes(base64.b64decode(client_cert_data))
+            key_path.write_bytes(base64.b64decode(client_key_data))
+            ssl_context.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
     elif client_cert_file and client_key_file:
         ssl_context.load_cert_chain(
             certfile=str(_host_path(client_cert_file)),
