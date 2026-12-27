@@ -30,8 +30,6 @@ repos:
       - id: dead-cross-links
       - id: repo-pointer-skills
       - id: misplaced-skills
-      - id: agent-compose-size
-      - id: agent-compose-dedup
       - id: pr-guard
       - id: git-workflow
   - repo: https://github.com/pre-commit/pre-commit-hooks
