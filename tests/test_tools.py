@@ -9,6 +9,7 @@ cannot be escaped.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import importlib
 import inspect
 import json
@@ -2528,6 +2529,47 @@ def test_k3s_log_request_accepts_any_media_type(monkeypatch: pytest.MonkeyPatch)
 
     assert captured["headers"]["accept"] == "*/*"
     assert "tailLines=5" in captured["url"]
+
+
+def _json_resp(body: bytes, encoding: str | None) -> Any:
+    class _Resp:
+        headers = {"Content-Encoding": encoding} if encoding else {}
+
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return body
+
+    return _Resp()
+
+
+@pytest.mark.parametrize("encoding", ["gzip", None])
+def test_k8s_request_asks_for_gzip_and_reads_either_answer(
+    monkeypatch: pytest.MonkeyPatch, encoding: str | None
+) -> None:
+    """A list crosses the tailnet whole, so it asks for gzip and still reads a plain answer."""
+    server = _load(monkeypatch, "/", "")
+    raw = json.dumps({"items": [{"metadata": {"name": "a"}}]}).encode()
+    body = gzip.compress(raw) if encoding else raw
+    captured: dict[str, Any] = {}
+
+    def fake_urlopen(req: Any, **kwargs: Any) -> Any:
+        captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+        return _json_resp(body, encoding)
+
+    monkeypatch.setattr(
+        server,
+        "_k8s_transport",
+        lambda: SimpleNamespace(base_url="https://api", headers={}, ssl_context=None),
+    )
+    monkeypatch.setattr(server, "urlopen", fake_urlopen)
+
+    assert server._k8s_request("/api/v1/pods") == {"items": [{"metadata": {"name": "a"}}]}
+    assert captured["headers"]["accept-encoding"] == "gzip"
 
 
 def test_k3s_logs_refuse_a_denied_namespace(monkeypatch: pytest.MonkeyPatch) -> None:

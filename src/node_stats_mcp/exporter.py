@@ -47,6 +47,8 @@ class ExportConfig:
     timeout_seconds: float
     health_port: int | None = None
     sample_interval_seconds: int = 5
+    # 0 reads the configured conditions on every cycle.
+    conditions_interval_seconds: int = 0
 
 
 class Watermarks:
@@ -95,6 +97,7 @@ class CycleResult:
     logs_status: int | None
     errors: tuple[str, ...]
     not_ready_events: int = 0
+    included_conditions: bool = True
 
     @property
     def succeeded(self) -> bool:
@@ -151,6 +154,12 @@ def load_config(*, require_endpoint: bool = True) -> ExportConfig:
         interval,
         86400,
     )
+    conditions_interval = _bounded_int(
+        "NODE_STATS_EXPORT_CONDITIONS_INTERVAL_SECONDS",
+        interval,
+        interval,
+        3600,
+    )
     max_payload = _bounded_int(
         "NODE_STATS_EXPORT_MAX_PAYLOAD_BYTES",
         1_048_576,
@@ -179,6 +188,7 @@ def load_config(*, require_endpoint: bool = True) -> ExportConfig:
         timeout_seconds=_bounded_float("NODE_STATS_OTLP_TIMEOUT_SECONDS", 5.0, 1.0, 30.0),
         health_port=_health_port(),
         sample_interval_seconds=_bounded_int("NODE_STATS_EXPORT_SAMPLE_INTERVAL_SECONDS", 5, 1, 60),
+        conditions_interval_seconds=max(interval, conditions_interval),
     )
 
 
@@ -258,7 +268,11 @@ def _collect_pod_readiness(limit: int) -> dict[str, Any]:
 
 
 async def collect_sources(
-    limit: int, *, include_volume: bool, watermarks: Watermarks | None = None
+    limit: int,
+    *,
+    include_volume: bool,
+    include_conditions: bool = True,
+    watermarks: Watermarks | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Collect independent bounded sources concurrently and preserve partial results."""
     collectors: list[tuple[str, Awaitable[dict[str, Any]]]] = [
@@ -270,9 +284,10 @@ async def collect_sources(
         ("health", server.get_k3s_node_health(limit, 24)),
         ("scheduled_work", server.get_k3s_scheduled_work(limit)),
         ("freshness", asyncio.to_thread(server.get_configured_freshness)),
-        ("conditions", server.get_k3s_configured_conditions(limit)),
         ("filesystem", asyncio.to_thread(server.get_filesystem_pressure)),
     ]
+    if include_conditions:
+        collectors.append(("conditions", server.get_k3s_configured_conditions(limit)))
     if include_volume:
         collectors.append(
             (
@@ -1016,6 +1031,7 @@ async def run_cycle(
     config: ExportConfig,
     *,
     include_volume: bool,
+    include_conditions: bool = True,
     dry_run: bool = False,
     post: PostJson = post_json,
     watch: NotReadyWatch | None = None,
@@ -1025,7 +1041,10 @@ async def run_cycle(
     """Run one collection and independently export its metrics and source logs."""
     started = time.monotonic()
     snapshots = await collect_sources(
-        config.limit, include_volume=include_volume, watermarks=watermarks
+        config.limit,
+        include_volume=include_volume,
+        include_conditions=include_conditions,
+        watermarks=watermarks,
     )
     duration = time.monotonic() - started
     filesystem = snapshots.get("filesystem")
@@ -1033,8 +1052,14 @@ async def run_cycle(
         heartbeat.beat()
     # Before the OTLP post, so a collector that is down cannot silence the alert.
     not_ready_events = 0
-    conditions = snapshots.get("conditions", {})
-    if watch is not None and not dry_run and "collection_error" not in conditions:
+    # A skipped read has no snapshot, and an empty one would read as a recovery.
+    conditions = snapshots.get("conditions")
+    if (
+        watch is not None
+        and not dry_run
+        and conditions is not None
+        and "collection_error" not in conditions
+    ):
         not_ready_events = watch.observe(conditions)
     observed_at = time.time_ns()
     resource = _resource_attributes()
@@ -1060,6 +1085,7 @@ async def run_cycle(
             dropped_metric_points=dropped_metrics,
             dropped_log_records=dropped_logs,
             included_volume=include_volume,
+            included_conditions=include_conditions,
             duration_seconds=duration,
             metrics_status=None,
             logs_status=None,
@@ -1090,6 +1116,7 @@ async def run_cycle(
         dropped_metric_points=dropped_metrics,
         dropped_log_records=dropped_logs,
         included_volume=include_volume,
+        included_conditions=include_conditions,
         duration_seconds=duration,
         metrics_status=statuses[0],
         logs_status=statuses[1],
@@ -1108,6 +1135,7 @@ def _report(result: CycleResult, *, dry_run: bool) -> None:
         "dropped_metric_points": result.dropped_metric_points,
         "dropped_log_records": result.dropped_log_records,
         "included_volume": result.included_volume,
+        "included_conditions": result.included_conditions,
         "duration_seconds": round(result.duration_seconds, 3),
         "metrics_status": result.metrics_status,
         "logs_status": result.logs_status,
@@ -1143,6 +1171,7 @@ async def run_exporter(
 ) -> bool:
     """Run non-overlapping fast cycles and a slower local-volume cadence."""
     last_volume_at: float | None = None
+    last_conditions_at: float | None = None
     heartbeat = Heartbeat()
     if config.health_port is not None and not (once or dry_run):
         _serve_health(config.health_port, heartbeat)
@@ -1162,9 +1191,16 @@ async def run_exporter(
             last_volume_at is None
             or cycle_started - last_volume_at >= config.volume_interval_seconds
         )
+        # Half a cycle of slack, so timer jitter never pushes a read to the cycle after.
+        include_conditions = (
+            last_conditions_at is None
+            or cycle_started - last_conditions_at
+            >= config.conditions_interval_seconds - config.interval_seconds / 2
+        )
         result = await run_cycle(
             config,
             include_volume=include_volume,
+            include_conditions=include_conditions,
             dry_run=dry_run,
             post=post,
             watch=watch,
@@ -1175,6 +1211,8 @@ async def run_exporter(
             sampler.result()
         if include_volume:
             last_volume_at = cycle_started
+        if include_conditions:
+            last_conditions_at = cycle_started
         _report(result, dry_run=dry_run)
         if once:
             return result.succeeded

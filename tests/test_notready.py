@@ -267,3 +267,32 @@ def test_the_thresholds_come_from_bounded_environment(monkeypatch: pytest.Monkey
     monkeypatch.setenv("NODE_STATS_NOTREADY_GRACE_SECONDS", "5")
     with pytest.raises(ValueError, match="between 60"):
         notready.load_config()
+
+
+def test_a_cycle_that_skipped_the_conditions_read_leaves_the_watch_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def collect(_limit: int, *, include_volume: bool, **_: Any) -> dict[str, dict[str, Any]]:
+        return {}
+
+    monkeypatch.setattr(exporter, "collect_sources", collect)
+    observed: list[object] = []
+    watch = notready.NotReadyWatch(_config(), lambda r, s, n: None)
+
+    def observe(snapshot: Any) -> int:
+        observed.append(snapshot)
+        return 0
+
+    monkeypatch.setattr(watch, "observe", observe)
+    result = asyncio.run(
+        exporter.run_cycle(
+            exporter.ExportConfig("http://c:4318", 60, 900, 50, 2_048, 65_536, 2_000, 5.0),
+            include_volume=False,
+            include_conditions=False,
+            dry_run=False,
+            post=lambda *_: 200,
+            watch=watch,
+        )
+    )
+    assert observed == [], "an empty snapshot would read as every resource recovered"
+    assert result.included_conditions is False

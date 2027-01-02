@@ -422,3 +422,72 @@ def test_cycle_line_reports_resident_memory(
     exporter._report(exporter.CycleResult(0, 0, 0, 0, 0, False, 0.0, 200, 200, ()), dry_run=False)
 
     assert json.loads(capsys.readouterr().err)["rss_mb"] == 42
+
+
+def test_collect_sources_can_skip_the_conditions_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def empty_async(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"errors": []}
+
+    def boom(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise AssertionError("the conditions read ran")
+
+    monkeypatch.setattr(exporter.server, "get_node_pressure_stalls", lambda limit: {"errors": []})
+    monkeypatch.setattr(exporter.server, "get_k3s_resource_usage", empty_async)
+    monkeypatch.setattr(exporter.server, "get_k3s_pods", lambda limit: {"pods": []})
+    monkeypatch.setattr(exporter.server, "get_conntrack", lambda: {"totals": {}})
+    monkeypatch.setattr(exporter.server, "get_network_info", lambda: {"per_interface": {}})
+    monkeypatch.setattr(exporter.server, "network_gauges", dict)
+    monkeypatch.setattr(exporter.server, "get_k3s_node_health", empty_async)
+    monkeypatch.setattr(exporter.server, "get_k3s_scheduled_work", empty_async)
+    monkeypatch.setattr(exporter.server, "get_configured_freshness", lambda: {"errors": []})
+    monkeypatch.setattr(exporter.server, "get_k3s_configured_conditions", boom)
+    monkeypatch.setattr(exporter.server, "get_filesystem_pressure", lambda: {"root": {}})
+
+    snapshots = asyncio.run(
+        exporter.collect_sources(10, include_volume=False, include_conditions=False)
+    )
+
+    assert "conditions" not in snapshots
+
+
+def test_conditions_interval_defaults_to_the_export_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("NODE_STATS_EXPORT_CONDITIONS_INTERVAL_SECONDS", raising=False)
+    monkeypatch.setenv("NODE_STATS_EXPORT_INTERVAL_SECONDS", "60")
+    assert exporter.load_config(require_endpoint=False).conditions_interval_seconds == 60
+
+    monkeypatch.setenv("NODE_STATS_EXPORT_CONDITIONS_INTERVAL_SECONDS", "300")
+    assert exporter.load_config(require_endpoint=False).conditions_interval_seconds == 300
+
+    monkeypatch.setenv("NODE_STATS_EXPORT_CONDITIONS_INTERVAL_SECONDS", "15")
+    assert exporter.load_config(require_endpoint=False).conditions_interval_seconds == 60
+
+
+def test_the_exporter_reads_conditions_on_their_own_cadence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[bool] = []
+
+    async def fake_cycle(
+        config: exporter.ExportConfig, *, include_conditions: bool, **_: Any
+    ) -> exporter.CycleResult:
+        seen.append(include_conditions)
+        return exporter.CycleResult(0, 0, 0, 0, 0, False, 0.0, None, None, ())
+
+    async def no_sleep(_seconds: float) -> None:
+        if len(seen) == 7:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(exporter, "run_cycle", fake_cycle)
+    monkeypatch.setattr(exporter, "_report", lambda *a, **k: None)
+    monkeypatch.setattr(exporter.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(exporter.time, "monotonic", lambda: len(seen) * 60.0)
+    config = exporter.ExportConfig(
+        "http://c:4318", 60, 900, 50, 2_048, 65_536, 2_000, 5.0, conditions_interval_seconds=180
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(exporter.run_exporter(config, once=False, dry_run=True))
+
+    assert seen == [True, False, False, True, False, False, True]

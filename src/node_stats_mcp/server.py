@@ -10,6 +10,7 @@ import asyncio
 import base64
 import binascii
 import functools
+import gzip
 import inspect
 import json
 import logging
@@ -352,10 +353,14 @@ def _k8s_request(path: str, params: dict[str, str] | None = None) -> dict[str, A
     query = f"?{urlencode(params)}" if params else ""
     req = Request(
         f"{transport.base_url}{path}{query}",
-        headers={**transport.headers, "Accept": "application/json"},
+        # A list crosses the tailnet whole, and JSON compresses 3x to 17x (COI-6521).
+        headers={**transport.headers, "Accept": "application/json", "Accept-Encoding": "gzip"},
     )
     with urlopen(req, timeout=_K8S_TIMEOUT_SECONDS, context=transport.ssl_context) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        body = resp.read()
+        if resp.headers.get("Content-Encoding", "").lower() == "gzip":
+            body = gzip.decompress(body)
+        return json.loads(body.decode("utf-8"))
 
 
 def _k8s_list(path: str) -> tuple[list[dict[str, Any]], list[str]]:
